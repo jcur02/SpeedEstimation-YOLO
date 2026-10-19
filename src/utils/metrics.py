@@ -290,6 +290,7 @@ def snapshot_platform_info() -> dict:
             "cpu_count": int | None,
             "torch_version": str | None,
             "ultralytics_version": str | None,
+            "ncnn_version": str | None,   # None si ncnn no está instalado
         }
     """
     info: dict = {
@@ -299,6 +300,7 @@ def snapshot_platform_info() -> dict:
         "cpu_count": None,
         "torch_version": None,
         "ultralytics_version": None,
+        "ncnn_version": None,
     }
     try:
         info["total_ram_gb"] = round(psutil.virtual_memory().total / (1024 ** 3), 2)
@@ -313,6 +315,11 @@ def snapshot_platform_info() -> dict:
     try:
         import ultralytics
         info["ultralytics_version"] = ultralytics.__version__
+    except Exception:
+        pass
+    try:
+        import ncnn
+        info["ncnn_version"] = ncnn.__version__
     except Exception:
         pass
     return info

@@ -95,6 +95,7 @@ def _make_detector(model):
     det.device, det.imgsz = "cpu", None
     det.vehicle_classes, det.unify_vehicle_classes = {2: "car"}, False
     det._crop_rect = None
+    det.model_id, det.model_input_shape, det._shape_checked = "fake", None, False
     return det
 
 
@@ -109,6 +110,7 @@ def _make_tracker(model, roi_filter=None):
     trk.roi_filter = roi_filter
     trk.tracks, trk.frames_processed = {}, 0
     trk._crop_rect = None
+    trk.model_id, trk.model_input_shape, trk._shape_checked = "fake", None, False
     return trk
 
 

@@ -885,20 +885,51 @@ observaciones. Para el número que va al informe, siempre `scripts/estimate_spee
 Dos vías para abaratar la inferencia en la Raspberry Pi 4. Ambas están **desactivadas
 por defecto**: sin las banderas nuevas, los comandos de siempre dan los mismos resultados.
 
-**Vía A — modelo exportado (NCNN u ONNX).**
+**Vía A — modelo exportado (NCNN u ONNX).** La forma de entrada de un export es **fija**:
+exportá con la forma real de lo que vas a inferir.
 
 ```bash
-python scripts/export_models.py --models yolov8n,yolov8s --format ncnn    # o --format onnx
+python scripts/export_models.py --models yolov8n,yolov8s --imgsz 384,640              # cuadro completo (1024x576)
+python scripts/export_models.py --models yolov8n,yolov8s --imgsz 160,640 --tag crop   # recorte de ROI (~801x199)
+
 python scripts/run_benchmark.py --models yolov8n_ncnn --device cpu --roi
+python scripts/run_benchmark.py --models yolov8n_ncnn_crop --device cpu --crop-roi
 ```
 
+*Por qué la forma importa.* Un `.pt` usa forma dinámica: procesa un cuadro de 1024×576 a
+384×640 y el recorte de ROI de 801×199 a 160×640 (medido enganchando el `forward`). Un export
+es estático y Ultralytics **siempre** impone su forma (un `imgsz` pasado después a
+`predict()`/`track()` se ignora). Con el default cuadrado 640×640, el modelo recibe un tensor
+con 44 % de relleno gris para el cuadro completo y 75 % para el recorte, y detecta distinto:
+en 100 cuadros con `yolov8n`, 4.09 detecciones por cuadro contra 3.59 del `.pt`, por 67
+detecciones marginales de más (confianza mediana 0.43, apenas sobre el umbral de 0.40). Con el
+export a 384×640 las detecciones son **idénticas** a las del `.pt` (3.59 contra 3.59, IoU 1.000,
+diferencia de confianza 0.000). Sobre el video completo (3211 cuadros, `yolov8s`, ByteTrack,
+ROI) el export a 384×640 reproduce los tracks del `.pt` —12 tracks, IoU 1.000, velocidades
+idénticas— y el de 160×640 hace lo mismo con el recorte de ROI. Por eso el detector y el tracker avisan una vez si la forma fija
+del export no es la que un `.pt` usaría para la entrada real, y el summary registra
+`model_input_shape`. Cada export trae un `export_info.json` con las versiones exactas de
+`ultralytics`, `ncnn`, `pnnx` y `torch`, y el `ncnn_version` queda también en
+`measurement_conditions.platform`.
+
 El export queda junto a los pesos originales en `models/` (NCNN es un directorio, ONNX un
-archivo). Para correrlo, agregalo a `detection.exported_models` en `config.yaml` (hay un
-ejemplo ahí) y pedilo por su `id` con `--models`: esa lista **nunca** corre por defecto.
-En un modelo exportado `parameters_M` queda en `null` (no hay un módulo de PyTorch que
-contar) y el dispositivo se pasa directo en cada inferencia. NCNN está optimizado para
-ARM: en una PC x86 puede salir *más lento* que el `.pt` (en una prueba corta, ~66 ms contra
-~33 ms de `yolov8n` en CPU), así que la comparación que importa es la que se hace en la Pi.
+archivo; con `--tag` el nombre es `yolov8s_crop_ncnn_model`, porque Ultralytics decide el
+formato buscando la subcadena `_ncnn_model`). Las entradas están en `detection.exported_models`
+de `config.yaml`, y esa lista **nunca** corre por defecto: se piden por `id` con `--models`.
+En un modelo exportado `parameters_M` queda en `null` (no hay un módulo de PyTorch que contar)
+y el dispositivo se pasa directo en cada inferencia. NCNN está optimizado para ARM: en una PC
+x86 puede salir *más lento* que el `.pt`, así que la comparación de velocidad que importa es
+la que se hace en la Pi.
+
+Para comprobar que un export (o el recorte) ve lo mismo que el `.pt`, generá los tracks de las
+dos configuraciones sobre el mismo video y compará:
+
+```bash
+python scripts/compare_tracks.py results/tracks/referencia.json results/tracks/candidato.json --speeds
+```
+
+Mide el IoU de las cajas cuadro a cuadro, empareja los tracks y compara las velocidades por
+vehículo.
 
 **Vía B — inferir solo sobre el recorte de la ROI** (`--crop-roi`, o `roi.crop_inference:
 true`). El modelo procesa el rectángulo envolvente de la ROI más los márgenes
@@ -908,9 +939,17 @@ completo. Con el video de prueba el recorte es ~27 % del cuadro. A las cajas se 
 desplazamiento del recorte **antes** de cualquier otra lógica (filtro de ROI, punto de
 contacto, seguimiento, JSON de tracks), así que todo lo posterior recibe coordenadas del
 cuadro completo. Implica la ROI activa, y el summary registra `crop_inference`, `crop_rect` y
-`crop_area_ratio`. Como cambia el tamaño de entrada de la red, el overhead de seguimiento
-solo se calcula contra un baseline de detección con el **mismo dispositivo y el mismo
-estado de recorte**.
+`crop_area_ratio`. Con un export, el recorte se usa con el export hecho para esa forma
+(`--imgsz 160,640`).
+
+**Overhead de seguimiento y su baseline.** El overhead es una resta entre dos mediciones, y solo
+significa algo si ambas miden lo mismo: el baseline de detección tiene que coincidir con la
+corrida de seguimiento en **modelo, dispositivo, estado de recorte y número de cuadros medidos**
+(se elige por combinación, después de medir). Si no hay uno comparable, el overhead queda en
+`null` con una advertencia que dice qué faltó y qué comando lo genera. El verificador marca la
+corrida como inválida si el overhead es menor que −1.0 ms (baseline mal elegido); entre −1.0 y
+0 ms es solo una advertencia, porque en GPU el overhead real (~0.2–0.5 ms) está dentro del
+ruido entre corridas.
 
 **Condiciones de medición.** El summary de cada modelo trae un bloque
 `measurement_conditions` con temperatura (`temp_c_before/after/max`), `throttled_before/after`

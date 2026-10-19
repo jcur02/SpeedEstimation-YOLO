@@ -12,6 +12,7 @@ import numpy as np
 from ultralytics import YOLO
 
 from src.tracking.track import Track, TimeBase, smooth_ground_points
+from src.utils.export_info import read_export_input_shape, shape_mismatch_warning
 from src.utils.roi import shift_bbox
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,16 @@ class VehicleTracker:
         if isinstance(self.model.model, torch.nn.Module):
             self.model.to(self.device)
 
+        # Ver VehicleDetector: forma de entrada fija de un export (None en un .pt), que
+        # Ultralytics impone siempre, ignorando un imgsz pasado a track().
+        self.model_input_shape = read_export_input_shape(weights_path)
+        self._shape_checked = False
+        if self.model_input_shape is not None and self.imgsz is not None:
+            logger.warning(
+                "imgsz=%s se ignora para %s: el export tiene forma de entrada fija %s.",
+                self.imgsz, model_id, self.model_input_shape,
+            )
+
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
@@ -189,6 +200,15 @@ class VehicleTracker:
             source = frame[crop_y0:crop_y1, crop_x0:crop_x1]
         else:
             source = frame
+
+        if not self._shape_checked:
+            # Una sola vez, con la entrada real (cuadro o recorte): ¿el export fue hecho para esta forma?
+            self._shape_checked = True
+            warning = shape_mismatch_warning(
+                self.model_id, self.model_input_shape, source.shape[0], source.shape[1], self.imgsz or 640,
+            )
+            if warning:
+                logger.warning(warning)
 
         track_kwargs = dict(
             source=source,
@@ -396,4 +416,5 @@ class VehicleTracker:
             "device": self.device,
             "tracker": self.tracker_name,
             "imgsz": self.imgsz,
+            "model_input_shape": self.model_input_shape,
         }

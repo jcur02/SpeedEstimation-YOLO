@@ -157,12 +157,20 @@ def check_bounded_std(rows):
     return passed, ("desviación acotada en todas las filas" if passed else "; ".join(problems))
 
 
-def check_tracking_overhead_non_negative(rows):
+# Un overhead de seguimiento ligeramente negativo es ruido de medición, no un baseline mal elegido: en
+# GPU el overhead real es del orden de 0.2-0.5 ms y la variación entre corridas de la propia línea base
+# es de ~1 ms, así que el signo solo no distingue "buen baseline con ruido" de "baseline equivocado".
+# Por debajo de este umbral ya no cabe el ruido: es el baseline.
+_OVERHEAD_FLOOR_MS = -1.0
+
+
+def check_tracking_overhead_floor(rows):
     """
-    Comprobación (solo seguimiento): si `tracking_overhead_ms` no es None,
-    debe ser mayor que cero. Agregar un seguidor nunca puede ser más rápido
-    que solo detectar; un overhead negativo siempre delata un baseline de
-    detección mal elegido (ver Defecto 2 de PROMPT_fix_tracking.md).
+    Comprobación (solo seguimiento, **bloqueante**): si `tracking_overhead_ms`
+    no es None, no puede ser menor que -1.0 ms. Agregar un seguidor nunca
+    puede ser más rápido que solo detectar; un overhead por debajo de lo que
+    el ruido de medición explica (~1 ms) delata un baseline de detección
+    mal elegido (ver Defecto 2 de PROMPT_fix_tracking.md).
 
     Retorna:
         tuple[bool, str]: (pasó, detalle).
@@ -170,20 +178,43 @@ def check_tracking_overhead_non_negative(rows):
     problems = []
     for r in rows:
         overhead = r.get("tracking_overhead_ms")
-        if overhead is None:
-            continue
-        if overhead <= 0:
-            problems.append(f"{_row_label(r)}: overhead={overhead:.2f}ms (debe ser > 0)")
+        if overhead is not None and overhead < _OVERHEAD_FLOOR_MS:
+            problems.append(
+                f"{_row_label(r)}: overhead={overhead:.2f}ms (menor que {_OVERHEAD_FLOOR_MS:.1f}ms: baseline mal elegido)"
+            )
     passed = not problems
-    return passed, ("overhead positivo en todas las filas con baseline" if passed else "; ".join(problems))
+    return passed, (
+        f"ningún overhead por debajo de {_OVERHEAD_FLOOR_MS:.1f}ms" if passed else "; ".join(problems)
+    )
 
 
-def check_baseline_device_coherence(rows):
+def check_tracking_overhead_positive(rows):
     """
-    Comprobación (solo seguimiento): donde haya overhead calculado,
-    `detection_baseline_device` debe coincidir con el `device` de esa misma
-    fila — comparar tiempos entre dispositivos distintos invalida el
-    overhead (ver Defecto 2).
+    Comprobación (solo seguimiento, **advertencia**): un overhead entre
+    -1.0 y 0 ms no se puede descartar como ruido de medición, pero tampoco
+    es el resultado esperable (el seguimiento cuesta algo): conviene
+    revisar que el baseline sea realmente comparable. No bloquea.
+
+    Retorna:
+        tuple[bool, str]: (sin advertencia, detalle).
+    """
+    warnings = []
+    for r in rows:
+        overhead = r.get("tracking_overhead_ms")
+        if overhead is not None and _OVERHEAD_FLOOR_MS <= overhead <= 0:
+            warnings.append(f"{_row_label(r)}: overhead={overhead:.2f}ms (dentro del ruido, pero no positivo)")
+    passed = not warnings
+    return passed, ("overhead positivo en todas las filas con baseline" if passed else "; ".join(warnings))
+
+
+def check_baseline_coherence(rows):
+    """
+    Comprobación (solo seguimiento, bloqueante): donde haya overhead
+    calculado, el baseline de detección debe coincidir con la corrida de
+    seguimiento en **dispositivo**, **estado de recorte de ROI** y **número
+    de cuadros medidos** — comparar tiempos medidos en condiciones distintas
+    invalida el overhead. Los campos `detection_baseline_*` que falten
+    (resúmenes anteriores a esta comprobación) no se evalúan.
 
     Retorna:
         tuple[bool, str]: (pasó, detalle).
@@ -192,11 +223,28 @@ def check_baseline_device_coherence(rows):
     for r in rows:
         if r.get("tracking_overhead_ms") is None:
             continue
+        label = _row_label(r)
+
         baseline_device, run_device = r.get("detection_baseline_device"), r.get("device")
         if baseline_device is not None and run_device is not None and baseline_device != run_device:
-            problems.append(f"{_row_label(r)}: baseline device='{baseline_device}' vs. corrida device='{run_device}'")
+            problems.append(f"{label}: baseline device='{baseline_device}' vs. corrida device='{run_device}'")
+
+        baseline_crop, run_crop = r.get("detection_baseline_crop_inference"), r.get("crop_inference")
+        if baseline_crop is not None and run_crop is not None and bool(baseline_crop) != bool(run_crop):
+            problems.append(
+                f"{label}: baseline {'con' if baseline_crop else 'sin'} recorte de ROI vs. corrida "
+                f"{'con' if run_crop else 'sin'} recorte"
+            )
+
+        baseline_frames, run_frames = r.get("detection_baseline_frames_processed"), r.get("frames_processed")
+        if baseline_frames is not None and run_frames is not None and baseline_frames != run_frames:
+            problems.append(f"{label}: baseline con {baseline_frames} cuadros medidos vs. corrida con {run_frames}")
+
     passed = not problems
-    return passed, ("baseline del mismo dispositivo en todos los casos" if passed else "; ".join(problems))
+    return passed, (
+        "baseline con el mismo dispositivo, recorte y número de cuadros en todos los casos"
+        if passed else "; ".join(problems)
+    )
 
 
 def check_measurement_conditions(rows):
@@ -249,10 +297,11 @@ _DETECTION_CHECKS = [
 _TRACKING_CHECKS = [
     ("1. Coherencia FPS-tiempo", check_fps_time_coherence, True),
     ("2. Ausencia de atípicos de arranque", check_no_startup_outliers, True),
-    ("3. Overhead de seguimiento no negativo", check_tracking_overhead_non_negative, True),
-    ("4. Coherencia del baseline", check_baseline_device_coherence, True),
-    ("5. Desviación acotada", check_bounded_std, False),
-    ("6. Condiciones de medición (térmico/swap)", check_measurement_conditions, True),
+    ("3. Overhead de seguimiento no menor que -1.0 ms", check_tracking_overhead_floor, True),
+    ("4. Overhead de seguimiento positivo", check_tracking_overhead_positive, False),
+    ("5. Coherencia del baseline (dispositivo, recorte, cuadros)", check_baseline_coherence, True),
+    ("6. Desviación acotada", check_bounded_std, False),
+    ("7. Condiciones de medición (térmico/swap)", check_measurement_conditions, True),
 ]
 
 

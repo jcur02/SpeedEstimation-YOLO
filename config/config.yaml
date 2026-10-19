@@ -27,16 +27,31 @@ detection:
   # que se pidan por su id en --models) para no alterar ninguna corrida existente.
   # `weights` puede ser un directorio (ej. export NCNN): Ultralytics lo soporta
   # directo con YOLO(ruta_directorio).
+  #
+  # LA FORMA DE ENTRADA DEL EXPORT ES FIJA y Ultralytics la impone siempre (un `imgsz` pasado
+  # a predict()/track() se ignora). Hay que exportar con la forma real de lo que se va a inferir:
+  # un .pt procesa un cuadro de 1024x576 a 384x640 y un recorte de ROI de ~801x199 a 160x640. Un
+  # export 640x640 recibe 44 %-75 % de relleno gris y detecta distinto que el .pt (se midió).
+  # Cada export trae un export_info.json con las versiones exactas de las bibliotecas usadas.
+  #
+  # Los directorios no se versionan (ver .gitignore); se generan con:
+  #   python scripts/export_models.py --models yolov8n,yolov8s --imgsz 384,640
+  #   python scripts/export_models.py --models yolov8n,yolov8s --imgsz 160,640 --tag crop
   exported_models:
-    # Requiere haber generado el export antes (el directorio no se versiona, ver .gitignore):
-    #   python scripts/export_models.py --models yolov8n --format ncnn
+    # Cuadro completo (1024x576 -> 384x640): usar SIN --crop-roi.
     - id: "yolov8n_ncnn"
       weights: "yolov8n_ncnn_model"
-      description: "YOLOv8 Nano exportado a NCNN"
-  # Para exportar otro: python scripts/export_models.py --models yolov8s --format ncnn
-  #   - id: "yolov8s_ncnn"
-  #     weights: "yolov8s_ncnn_model"
-  #     description: "YOLOv8 Small exportado a NCNN"
+      description: "YOLOv8 Nano exportado a NCNN, entrada fija 384x640 (cuadro completo)"
+    - id: "yolov8s_ncnn"
+      weights: "yolov8s_ncnn_model"
+      description: "YOLOv8 Small exportado a NCNN, entrada fija 384x640 (cuadro completo)"
+    # Recorte de la ROI (~801x199 -> 160x640): usar CON --crop-roi.
+    - id: "yolov8n_ncnn_crop"
+      weights: "yolov8n_crop_ncnn_model"
+      description: "YOLOv8 Nano exportado a NCNN, entrada fija 160x640 (recorte de ROI)"
+    - id: "yolov8s_ncnn_crop"
+      weights: "yolov8s_crop_ncnn_model"
+      description: "YOLOv8 Small exportado a NCNN, entrada fija 160x640 (recorte de ROI)"
 
   # Clases de vehículos en COCO dataset
   vehicle_classes:

@@ -352,6 +352,7 @@ class YOLOBenchmark:
             "parameters_M": model_info["parameters_M"],
             "device": model_info["device"],
             "imgsz": model_info.get("imgsz"),
+            "model_input_shape": model_info.get("model_input_shape"),
             "frames_processed": len(df),
             "fps_mean": float(df["fps"].mean()),
             "fps_std": float(df["fps"].std(ddof=0)),

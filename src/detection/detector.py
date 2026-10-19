@@ -7,6 +7,7 @@ import os
 import cv2
 from ultralytics import YOLO
 
+from src.utils.export_info import read_export_input_shape, shape_mismatch_warning
 from src.utils.roi import shift_bbox
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,16 @@ class VehicleDetector:
         if isinstance(self.model.model, torch.nn.Module):
             self.model.to(self.device)
 
+        # Forma de entrada FIJA de un export (None en un .pt, que es dinámico). Ultralytics la
+        # impone siempre: un imgsz pasado a predict() se ignora (ver src/utils/export_info.py).
+        self.model_input_shape = read_export_input_shape(weights_path)
+        self._shape_checked = False
+        if self.model_input_shape is not None and self.imgsz is not None:
+            logger.warning(
+                "imgsz=%s se ignora para %s: el export tiene forma de entrada fija %s.",
+                self.imgsz, model_id, self.model_input_shape,
+            )
+
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
@@ -144,6 +155,15 @@ class VehicleDetector:
             source = frame[crop_y0:crop_y1, crop_x0:crop_x1]
         else:
             source = frame
+
+        if not self._shape_checked:
+            # Una sola vez, con la entrada real (cuadro o recorte): ¿el export fue hecho para esta forma?
+            self._shape_checked = True
+            warning = shape_mismatch_warning(
+                self.model_id, self.model_input_shape, source.shape[0], source.shape[1], self.imgsz or 640,
+            )
+            if warning:
+                logger.warning(warning)
 
         predict_kwargs = dict(
             source=source,
@@ -252,7 +272,8 @@ class VehicleDetector:
                 "weights": str,
                 "parameters_M": float | None,  # parámetros en millones; None si no está disponible
                 "device": str,
-                "imgsz": int | None,
+                "imgsz": int | None,                  # el pedido por CLI, no necesariamente el efectivo
+                "model_input_shape": [int, int] | None,  # forma fija de un export; None en un .pt
             }
         """
         return {
@@ -261,4 +282,5 @@ class VehicleDetector:
             "parameters_M": round(self.num_params / 1e6, 2) if self.num_params is not None else None,
             "device": self.device,
             "imgsz": self.imgsz,
+            "model_input_shape": self.model_input_shape,
         }

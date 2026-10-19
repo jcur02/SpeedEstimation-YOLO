@@ -270,81 +270,79 @@ def peek_video_info(video_path: str) -> Tuple[int, float, int, int]:
     return total_frames, fps, width, height
 
 
-def find_latest_detection_summary(
-    benchmarks_dir: str, device: str, crop_inference: bool = False,
-) -> Tuple[Optional[dict], Optional[str], Optional[str]]:
+def load_detection_summaries(benchmarks_dir: str) -> List[Tuple[str, dict]]:
     """
-    Busca el JSON de resumen de benchmark de detección pura más reciente en
-    `results/benchmarks/` **que haya corrido en el mismo `device` y con el
-    mismo estado de recorte de ROI** (`roi.crop_inference`) que esta corrida
-    de seguimiento, para cuantificar el overhead del tracking.
-
-    Un resumen de otro dispositivo no sirve de referencia: compararía
-    tiempos de CPU contra CUDA, lo que puede dar un overhead negativo
-    (imposible) o inflado sin sentido. Con el recorte pasa lo mismo: cambia
-    el tamaño de la entrada de la red, así que un seguimiento sobre el
-    recorte contra una detección sobre el cuadro completo (o al revés) no
-    mide el costo del seguimiento. Un resumen sin la clave `crop_inference`
-    (anterior a esa opción) cuenta como sin recorte.
-
-    Parámetros:
-        benchmarks_dir (str): directorio donde buscar.
-        device (str): dispositivo de esta corrida de seguimiento ("cpu" o
-            "cuda"); solo se acepta un resumen que coincida.
-        crop_inference (bool): si esta corrida de seguimiento infiere sobre
-            el recorte de la ROI; solo se acepta un resumen que coincida.
+    Carga los resúmenes de benchmark de detección pura (`summary_*.json`) de
+    `results/benchmarks/`, del más reciente al más viejo, omitiendo los
+    corruptos. Son los candidatos a baseline para el overhead de seguimiento.
 
     Retorna:
-        tuple[dict | None, str | None, str | None]: (contenido del summary
-        compatible, su ruta, None) si se encontró uno; si no, (None, None,
-        descripcion_del_mas_reciente_visto), p. ej. `"device='cpu', sin
-        recorte"`, para poder avisar qué había disponible. Si no hay ningún
-        resumen, el tercer elemento también es None.
+        list[tuple[str, dict]]: `(ruta, contenido)` por resumen legible.
     """
-    paths = sorted(glob.glob(os.path.join(benchmarks_dir, "summary_*.json")), reverse=True)
-    most_recent_other: Optional[str] = None
-    for path in paths:
+    candidates: List[Tuple[str, dict]] = []
+    for path in sorted(glob.glob(os.path.join(benchmarks_dir, "summary_*.json")), reverse=True):
         try:
             with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                candidates.append((path, json.load(f)))
         except (OSError, json.JSONDecodeError):
             continue
-        summary_device = data.get("config", {}).get("benchmark", {}).get("device")
-        summary_crop = bool(data.get("roi", {}).get("crop_inference", False))
-        if summary_device == device and summary_crop == crop_inference:
-            return data, path, None
-        if most_recent_other is None:
-            most_recent_other = f"device='{summary_device}', {'con' if summary_crop else 'sin'} recorte de ROI"
-    return None, None, most_recent_other
+    return candidates
 
 
-def detection_only_stats(
-    summary_data: Optional[dict], model_id: str, device: str, crop_inference: bool = False,
-) -> Optional[Dict[str, Any]]:
+def find_comparable_baseline(
+    candidates: List[Tuple[str, dict]], model_id: str, device: str, crop_inference: bool, frames_processed: int,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[dict], Optional[str]]:
     """
-    Extrae `fps_mean`/`inference_ms_mean`/`frames_processed` de un modelo
-    dentro de un summary de benchmark de detección pura, exigiendo que
-    coincidan `model_id`, `device` **y** estado de recorte de ROI — mezclar
-    cualquiera de los dos últimos produce un overhead sin sentido (hasta
-    negativo, que es imposible).
+    Busca el baseline de detección pura más reciente que sea **comparable**
+    con una corrida de seguimiento ya medida, para calcular el overhead.
+
+    El overhead es una resta entre dos mediciones de tiempo; solo significa
+    algo si ambas miden lo mismo. Se exige que coincidan:
+      - `model_id`;
+      - `device`: CPU contra CUDA da un overhead sin sentido (hasta negativo);
+      - el estado de recorte de ROI: cambia el tamaño de entrada de la red;
+      - el número de cuadros medidos: ventanas de largo distinto cubren
+        escenas distintas (con y sin vehículos), y los costos de
+        postprocesado difieren.
+    Un resumen sin la clave `crop_inference` (anterior a esa opción) cuenta
+    como sin recorte. Se llama **después** de medir, porque el número de
+    cuadros medidos recién se conoce al terminar la corrida.
+
+    Parámetros:
+        candidates (list[tuple[str, dict]]): ver `load_detection_summaries`.
+        model_id (str): modelo de la corrida de seguimiento.
+        device (str): dispositivo de la corrida de seguimiento.
+        crop_inference (bool): si la corrida de seguimiento infirió sobre el recorte.
+        frames_processed (int): cuadros efectivamente medidos en la corrida de seguimiento.
 
     Retorna:
-        dict | None: `{"fps_mean", "inference_ms_mean", "frames_processed"}`,
-        o None si no hay summary o el modelo no aparece con ese device y recorte.
+        tuple[dict | None, str | None, dict | None, str | None]:
+        `(stats, ruta, resumen_completo, None)` si hay un baseline comparable,
+        con `stats = {"fps_mean", "inference_ms_mean", "frames_processed",
+        "crop_inference"}`; si no, `(None, None, None, descripcion)` donde
+        `descripcion` cuenta cómo era el baseline más reciente de ese modelo
+        (para poder avisar qué faltó), o None si no hay ninguno de ese modelo.
     """
-    if summary_data is None:
-        return None
-    for m in summary_data.get("models", []):
-        if (
-            m.get("model_id") == model_id and m.get("device") == device
-            and bool(m.get("crop_inference", False)) == crop_inference
-        ):
-            return {
-                "fps_mean": m.get("fps_mean"),
-                "inference_ms_mean": m.get("inference_ms_mean"),
-                "frames_processed": m.get("frames_processed"),
-            }
-    return None
+    closest: Optional[str] = None
+    for path, data in candidates:
+        for m in data.get("models", []):
+            if m.get("model_id") != model_id:
+                continue
+            m_crop = bool(m.get("crop_inference", False))
+            if m.get("device") == device and m_crop == crop_inference and m.get("frames_processed") == frames_processed:
+                stats = {
+                    "fps_mean": m.get("fps_mean"),
+                    "inference_ms_mean": m.get("inference_ms_mean"),
+                    "frames_processed": m.get("frames_processed"),
+                    "crop_inference": m_crop,
+                }
+                return stats, path, data, None
+            if closest is None:
+                closest = (
+                    f"device='{m.get('device')}', {'con' if m_crop else 'sin'} recorte de ROI, "
+                    f"{m.get('frames_processed')} cuadros"
+                )
+    return None, None, None, closest
 
 
 def print_banner(video_path: str, models: List[dict], trackers: List[str],
@@ -540,6 +538,7 @@ def run_one_combination(
         "tracker": tracker_name,
         "device": tracker.device,
         "imgsz": tracker.imgsz,
+        "model_input_shape": tracker.model_input_shape,
         "frames_processed": len(inference_times),
         "fps_mean": float(fps_arr.mean()),
         "fps_std": float(fps_arr.std(ddof=0)),
@@ -788,20 +787,13 @@ def main() -> None:
 
     crop_inference = bool(roi_cfg.get("crop_inference"))
     crop_desc = "con recorte de ROI" if crop_inference else "sin recorte de ROI"
-    detection_summary, detection_summary_path, seen_other = find_latest_detection_summary(
-        benchmarks_dir, device, crop_inference,
+    baseline_candidates = load_detection_summaries(benchmarks_dir)
+    print(
+        f"\n{len(baseline_candidates)} resumen(es) de detección pura en {benchmarks_dir} como candidatos a "
+        f"baseline de overhead. Por combinación se usa el más reciente con el MISMO modelo, dispositivo "
+        f"(device='{device}'), recorte ({crop_desc}) y número de cuadros medidos; si no hay ninguno, el "
+        f"overhead queda en null."
     )
-    if detection_summary_path:
-        print(f"\nUsando benchmark de detección pura como referencia de overhead: "
-              f"{detection_summary_path} (device={device}, {crop_desc})")
-    else:
-        extra = f" (el más reciente disponible fue {seen_other})" if seen_other else ""
-        crop_flag = " --crop-roi" if crop_inference else ""
-        print(
-            f"\n⚠ No se encontró un benchmark de detección pura en device='{device}', {crop_desc}, "
-            f"en {benchmarks_dir}{extra}. Se omite la columna de overhead sin fallar. Corré "
-            f"'python scripts/run_benchmark.py --device {device}{crop_flag}' primero si querés esa comparación."
-        )
 
     logger.info("Iniciando benchmark de seguimiento sobre %s", video_path)
 
@@ -825,29 +817,39 @@ def main() -> None:
                 print(f"  ✗ Error evaluando {model_cfg['id']} + {tracker_name}: {exc}")
                 continue
 
-            det_stats = detection_only_stats(detection_summary, model_cfg["id"], device, crop_inference)
-            if det_stats is not None and det_stats.get("inference_ms_mean"):
-                row["detection_only_fps_mean"] = det_stats["fps_mean"]
-                row["detection_only_inference_ms_mean"] = det_stats["inference_ms_mean"]
-                row["tracking_overhead_ms"] = row["inference_ms_mean"] - det_stats["inference_ms_mean"]
+            baseline, baseline_path, baseline_data, closest = find_comparable_baseline(
+                baseline_candidates, model_cfg["id"], device, crop_inference, row["frames_processed"],
+            )
+            if baseline is not None and baseline.get("inference_ms_mean"):
+                row["detection_only_fps_mean"] = baseline["fps_mean"]
+                row["detection_only_inference_ms_mean"] = baseline["inference_ms_mean"]
+                row["tracking_overhead_ms"] = row["inference_ms_mean"] - baseline["inference_ms_mean"]
                 row["tracking_overhead_pct"] = (
-                    100.0 * row["tracking_overhead_ms"] / det_stats["inference_ms_mean"]
+                    100.0 * row["tracking_overhead_ms"] / baseline["inference_ms_mean"]
                 )
-                row["detection_baseline_path"] = detection_summary_path
+                row["detection_baseline_path"] = baseline_path
                 row["detection_baseline_device"] = device
+                row["detection_baseline_crop_inference"] = baseline["crop_inference"]
+                row["detection_baseline_frames_processed"] = baseline["frames_processed"]
+                print(
+                    f"  Overhead de seguimiento calculado contra {os.path.basename(baseline_path)} "
+                    f"(device={device}, {crop_desc}, {baseline['frames_processed']} cuadros medidos)."
+                )
 
-                baseline_frames = det_stats.get("frames_processed")
-                if baseline_frames is not None and baseline_frames != row["frames_processed"]:
-                    print(
-                        f"  ⚠ El baseline de detección procesó {baseline_frames} frames; esta corrida de "
-                        f"seguimiento procesó {row['frames_processed']}. El overhead no es estrictamente comparable."
-                    )
-                baseline_roi_enabled = bool(detection_summary.get("roi", {}).get("enabled", False))
+                # Condiciones que NO descartan el baseline pero lo vuelven menos estricto: se avisa.
+                baseline_roi_enabled = bool(baseline_data.get("roi", {}).get("enabled", False))
                 if baseline_roi_enabled != bool(row["roi_enabled"]):
                     print(
                         f"  ⚠ El baseline de detección tiene ROI "
                         f"{'activa' if baseline_roi_enabled else 'inactiva'}, pero esta corrida de seguimiento "
                         f"tiene ROI {'activa' if row['roi_enabled'] else 'inactiva'}. El overhead no es "
+                        f"estrictamente comparable."
+                    )
+                baseline_video = os.path.basename(str(baseline_data.get("video_path", "")))
+                if baseline_video and baseline_video != os.path.basename(video_path):
+                    print(
+                        f"  ⚠ El baseline de detección se midió sobre '{baseline_video}', pero esta corrida "
+                        f"de seguimiento usó '{os.path.basename(video_path)}'. El overhead no es "
                         f"estrictamente comparable."
                     )
             else:
@@ -857,6 +859,16 @@ def main() -> None:
                 row["tracking_overhead_pct"] = None
                 row["detection_baseline_path"] = None
                 row["detection_baseline_device"] = None
+                row["detection_baseline_crop_inference"] = None
+                row["detection_baseline_frames_processed"] = None
+                mode_flag = " --crop-roi" if crop_inference else (" --roi" if row["roi_enabled"] else "")
+                seen = f" El más reciente con ese modelo fue: {closest}." if closest else ""
+                print(
+                    f"  ⚠ Sin baseline de detección comparable para {model_cfg['id']} (device='{device}', "
+                    f"{crop_desc}, {row['frames_processed']} cuadros medidos): overhead en null.{seen} "
+                    f"Para obtenerlo: python scripts/run_benchmark.py --video {video_path} "
+                    f"--models {model_cfg['id']} --device {device}{mode_flag} --max-frames {row['frames_processed']}"
+                )
 
             rows.append(row)
             print(
