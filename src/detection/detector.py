@@ -7,6 +7,8 @@ import os
 import cv2
 from ultralytics import YOLO
 
+from src.utils.roi import shift_bbox
+
 logger = logging.getLogger(__name__)
 
 # Colores BGR (formato OpenCV) por clase de vehículo, para dibujar las cajas.
@@ -59,6 +61,13 @@ class VehicleDetector:
         # YOLOBenchmark._process_video o DetectionVisualizer._count_by_class) no se ve
         # afectado por este flag.
         self.unify_vehicle_classes = detection_cfg.get("unify_vehicle_classes", False)
+        # None = no pasar imgsz a predict()/track(): Ultralytics usa su default
+        # implícito (640), igual que antes de que existiera esta opción.
+        self.imgsz = config.get("benchmark", {}).get("imgsz")
+        # Rectángulo (x0, y0, x1, y1) del cuadro completo sobre el que se infiere, o None =
+        # cuadro completo (comportamiento de siempre). Lo fija quien tenga la ROI, vía
+        # set_crop_rect(); ver roi.crop_inference.
+        self._crop_rect = None
 
         models_dir = config.get("paths", {}).get("models", "models/")
         os.makedirs(models_dir, exist_ok=True)
@@ -66,25 +75,60 @@ class VehicleDetector:
 
         logger.info("Cargando modelo %s (%s) en dispositivo %s...", model_id, weights_path, self.device)
         self.model = YOLO(weights_path)
-        self.model.to(self.device)
+        # Un modelo exportado (NCNN, ONNX, ...) no soporta .to(): Ultralytics lo rechaza con
+        # TypeError y espera el device directo en predict(), que detect() ya pasa en cada
+        # llamada. Solo un modelo PyTorch (.pt) se mueve acá. Mismo criterio que usa
+        # Ultralytics internamente (Model._check_is_pytorch_model).
+        import torch
+        if isinstance(self.model.model, torch.nn.Module):
+            self.model.to(self.device)
 
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
-            logger.warning("No se pudo contar parámetros del modelo %s: %s", model_id, exc)
-            self.num_params = 0
+            # Un modelo exportado (NCNN, OpenVINO, ...) no siempre expone
+            # .model como un nn.Module de PyTorch con .parameters(): acá no
+            # hay "parámetros" que contar de la misma forma, no es un error.
+            # None (no 0) dice "dato no disponible", no "modelo sin parámetros".
+            logger.info("No se pudo contar parámetros del modelo %s (probablemente un formato exportado): %s", model_id, exc)
+            self.num_params = None
 
-        logger.info(
-            "Modelo %s cargado (%.2f M parámetros) en %s",
-            model_id, self.num_params / 1e6, self.device,
-        )
+        if self.num_params is not None:
+            logger.info(
+                "Modelo %s cargado (%.2f M parámetros) en %s",
+                model_id, self.num_params / 1e6, self.device,
+            )
+        else:
+            logger.info("Modelo %s cargado (parámetros no disponibles) en %s", model_id, self.device)
+
+    def set_crop_rect(self, crop_rect):
+        """
+        Activa (o desactiva) la inferencia sobre un recorte fijo del cuadro
+        (`roi.crop_inference`): `detect()` pasa al modelo solo
+        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a las cajas devueltas, así
+        que quien llama sigue recibiendo coordenadas del cuadro completo.
+
+        Parámetros:
+            crop_rect (tuple[int, int, int, int] | None): `(x0, y0, x1, y1)`
+                en píxeles del cuadro completo (`x1`/`y1` exclusivos), tal
+                como lo calcula `ROIFilter.crop_inference_rect()`. None
+                vuelve a inferir sobre el cuadro completo.
+
+        Retorna:
+            None
+        """
+        self._crop_rect = tuple(int(v) for v in crop_rect) if crop_rect is not None else None
 
     def detect(self, frame):
         """
         Ejecuta detección de vehículos sobre un frame de video.
 
+        Si hay un recorte activo (`set_crop_rect`), el modelo ve solo ese
+        recorte, pero las cajas retornadas ya vienen trasladadas al
+        sistema de coordenadas del cuadro completo.
+
         Parámetros:
-            frame (numpy.ndarray): imagen BGR (formato OpenCV).
+            frame (numpy.ndarray): imagen BGR (formato OpenCV), **completa**.
 
         Retorna:
             list[dict]: lista de detecciones. Cada detección tiene la forma:
@@ -92,11 +136,17 @@ class VehicleDetector:
                     "class_id": int,
                     "class_name": str,        # "car", "truck", "bus" o "motorcycle"
                     "confidence": float,
-                    "bbox": [x1, y1, x2, y2], # coordenadas absolutas en píxeles
+                    "bbox": [x1, y1, x2, y2], # coordenadas absolutas en píxeles del cuadro completo
                 }
         """
-        results = self.model.predict(
-            source=frame,
+        if self._crop_rect is not None:
+            crop_x0, crop_y0, crop_x1, crop_y1 = self._crop_rect
+            source = frame[crop_y0:crop_y1, crop_x0:crop_x1]
+        else:
+            source = frame
+
+        predict_kwargs = dict(
+            source=source,
             conf=self.confidence_threshold,
             iou=self.iou_threshold,
             device=self.device,
@@ -107,6 +157,9 @@ class VehicleDetector:
             agnostic_nms=True,
             verbose=False,
         )
+        if self.imgsz is not None:
+            predict_kwargs["imgsz"] = self.imgsz
+        results = self.model.predict(**predict_kwargs)
 
         detections = []
         if not results or results[0].boxes is None:
@@ -118,12 +171,16 @@ class VehicleDetector:
                 continue
 
             x1, y1, x2, y2 = box.xyxy[0].tolist()
+            bbox = [float(x1), float(y1), float(x2), float(y2)]
+            if self._crop_rect is not None:
+                # Antes de cualquier otra lógica: de acá en adelante todo es del cuadro completo.
+                bbox = shift_bbox(bbox, (crop_x0, crop_y0))
             class_name = "vehiculo" if self.unify_vehicle_classes else self.vehicle_classes[class_id]
             detections.append({
                 "class_id": class_id,
                 "class_name": class_name,
                 "confidence": float(box.conf[0]),
-                "bbox": [float(x1), float(y1), float(x2), float(y2)],
+                "bbox": bbox,
             })
 
         return detections
@@ -193,13 +250,15 @@ class VehicleDetector:
             dict: {
                 "model_id": str,
                 "weights": str,
-                "parameters_M": float,  # parámetros en millones
+                "parameters_M": float | None,  # parámetros en millones; None si no está disponible
                 "device": str,
+                "imgsz": int | None,
             }
         """
         return {
             "model_id": self.model_id,
             "weights": self.weights,
-            "parameters_M": round(self.num_params / 1e6, 2),
+            "parameters_M": round(self.num_params / 1e6, 2) if self.num_params is not None else None,
             "device": self.device,
+            "imgsz": self.imgsz,
         }

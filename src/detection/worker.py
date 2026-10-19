@@ -64,10 +64,12 @@ def main():
     try:
         bench = YOLOBenchmark(config, args.video)
         detector = VehicleDetector(args.model_id, args.weights, config)
-        print(f"  ✓ Modelo cargado ({detector.get_model_info()['parameters_M']:.1f} M parámetros)")
+        params_m = detector.get_model_info()["parameters_M"]
+        params_str = f"{params_m:.1f} M parámetros" if params_m is not None else "parámetros no disponibles"
+        print(f"  ✓ Modelo cargado ({params_str})")
 
-        frame_data = bench._process_video(detector)
-        summary = bench._compute_summary(detector.get_model_info(), frame_data)
+        frame_data, measurement_conditions = bench._process_video(detector)
+        summary = bench._compute_summary(detector.get_model_info(), frame_data, measurement_conditions)
 
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump({"frame_data": frame_data, "summary": summary}, f)

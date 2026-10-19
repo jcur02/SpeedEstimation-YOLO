@@ -199,11 +199,51 @@ def check_baseline_device_coherence(rows):
     return passed, ("baseline del mismo dispositivo en todos los casos" if passed else "; ".join(problems))
 
 
+def check_measurement_conditions(rows):
+    """
+    Comprobación (Parte 1.2, aplica a detección y a seguimiento): una fila es
+    inválida si su `measurement_conditions` indica throttling térmico
+    (`throttled_before`/`after` distinto de `"0x0"`), fuga a swap
+    (`swap_used_mb_after - swap_used_mb_before > 50`), o un pico de
+    temperatura `>= 80`°C. Una corrida de escritorio (todo en `None`, sin
+    estos sensores) nunca falla por esta regla — `None` no es una condición
+    anómala, es la ausencia del dato.
+
+    Retorna:
+        tuple[bool, str]: (pasó, detalle con cuál condición falló).
+    """
+    problems = []
+    for r in rows:
+        mc = r.get("measurement_conditions") or {}
+        label = _row_label(r)
+
+        for key in ("throttled_before", "throttled_after"):
+            value = mc.get(key)
+            if value is not None and value != "0x0":
+                problems.append(f"{label}: {key}={value!r} (se esperaba \"0x0\")")
+
+        swap_before, swap_after = mc.get("swap_used_mb_before"), mc.get("swap_used_mb_after")
+        if swap_before is not None and swap_after is not None:
+            delta = swap_after - swap_before
+            if delta > 50:
+                problems.append(f"{label}: swap subió {delta:.1f} MB durante la corrida (límite 50 MB)")
+
+        temp_max = mc.get("temp_c_max")
+        if temp_max is not None and temp_max >= 80:
+            problems.append(f"{label}: temp_c_max={temp_max:.1f}°C (límite 80°C)")
+
+    passed = not problems
+    return passed, (
+        "sin indicios de throttling, fuga a swap ni sobrecalentamiento" if passed else "; ".join(problems)
+    )
+
+
 _DETECTION_CHECKS = [
     ("1. Coherencia FPS-tiempo", check_fps_time_coherence, True),
     ("2. Ausencia de atípicos de arranque", check_no_startup_outliers, True),
     ("3. Orden monótono dentro de cada familia", check_monotonic_order, False),
     ("4. Desviación acotada", check_bounded_std, True),
+    ("5. Condiciones de medición (térmico/swap)", check_measurement_conditions, True),
 ]
 
 _TRACKING_CHECKS = [
@@ -212,6 +252,7 @@ _TRACKING_CHECKS = [
     ("3. Overhead de seguimiento no negativo", check_tracking_overhead_non_negative, True),
     ("4. Coherencia del baseline", check_baseline_device_coherence, True),
     ("5. Desviación acotada", check_bounded_std, False),
+    ("6. Condiciones de medición (térmico/swap)", check_measurement_conditions, True),
 ]
 
 

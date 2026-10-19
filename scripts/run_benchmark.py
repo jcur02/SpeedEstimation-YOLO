@@ -71,6 +71,17 @@ def parse_args():
         help="Repite la corrida completa N veces y reporta la variabilidad del fps_median "
              "entre repeticiones (distinto de la variabilidad entre frames dentro de una corrida).",
     )
+    parser.add_argument(
+        "--imgsz", type=int, default=None,
+        help="Tamaño de imagen para predict()/track(). Default: no pasar nada nuevo "
+             "(el implícito de Ultralytics, 640) — resultados idénticos a los actuales.",
+    )
+    parser.add_argument(
+        "--crop-roi", action="store_true",
+        help="Infiere solo sobre el recorte de la ROI (+ márgenes de roi.crop_margin_*_px) en vez "
+             "del cuadro completo. Implica la ROI activa (no hace falta --roi además): sin "
+             "polígono no hay alrededor de qué recortar.",
+    )
     return parser.parse_args()
 
 
@@ -122,7 +133,9 @@ def apply_overrides(config, args):
 
     if args.models is not None:
         requested_ids = [m.strip() for m in args.models.split(",") if m.strip()]
-        available = config["detection"]["models"]
+        # detection.exported_models (ver scripts/export_models.py) nunca corre por
+        # defecto -- solo se vuelve candidato cuando se lo pide explícitamente acá.
+        available = config["detection"]["models"] + config["detection"].get("exported_models", [])
         filtered = [m for m in available if m["id"] in requested_ids]
 
         missing = set(requested_ids) - {m["id"] for m in filtered}
@@ -140,6 +153,11 @@ def apply_overrides(config, args):
         config.setdefault("roi", {})["enabled"] = True
     if args.roi_file is not None:
         config.setdefault("roi", {})["file"] = args.roi_file
+    if args.imgsz is not None:
+        config.setdefault("benchmark", {})["imgsz"] = args.imgsz
+    if args.crop_roi:
+        config.setdefault("roi", {})["enabled"] = True
+        config["roi"]["crop_inference"] = True
 
     return config
 
@@ -217,9 +235,13 @@ def print_summary_table(summaries):
     ordered = sorted(summaries, key=lambda s: s["fps_mean"], reverse=True)
     best_fps_id = ordered[0]["model_id"]
 
+    # El ancho de la columna de modelo se adapta al id más largo (+3 por el "***"): los ids
+    # de modelos exportados (ej. "yolov8n_ncnn") desbordarían un ancho fijo de 12.
+    name_w = max(12, max(len(s["model_id"]) for s in ordered) + 3)
+
     print("\n" + "═" * 22 + " RESULTADOS FINALES " + "═" * 22)
-    print(f'{"Modelo":<12}│ {"FPS med":>7} │ {"FPS p5":>6} │ {"Inf.ms (mediana/media)":>23} │ {"RAM MB":>8} │ {"CPU%":>6} │ {"Veh/f":>6}')
-    print("─" * 12 + "┼" + "─" * 9 + "┼" + "─" * 8 + "┼" + "─" * 25 + "┼" + "─" * 10 + "┼" + "─" * 8 + "┼" + "─" * 7)
+    print(f'{"Modelo":<{name_w}}│ {"FPS med":>7} │ {"FPS p5":>6} │ {"Inf.ms (mediana/media)":>23} │ {"RAM MB":>8} │ {"CPU%":>6} │ {"Veh/f":>6}')
+    print("─" * name_w + "┼" + "─" * 9 + "┼" + "─" * 8 + "┼" + "─" * 25 + "┼" + "─" * 10 + "┼" + "─" * 8 + "┼" + "─" * 7)
 
     for s in ordered:
         name = s["model_id"] + ("***" if s["model_id"] == best_fps_id else "")
@@ -228,12 +250,12 @@ def print_summary_table(summaries):
         inf_str = f'{inf_median:.1f} ({s["inference_ms_mean"]:.1f})'
 
         print(
-            f'{name:<12}│ {s["fps_mean"]:>7.1f} │ {s["fps_p5"]:>6.1f} │ '
+            f'{name:<{name_w}}│ {s["fps_mean"]:>7.1f} │ {s["fps_p5"]:>6.1f} │ '
             f'{inf_str:>23} │ {ram_str:>8} │ '
             f'{s["cpu_percent_mean"]:>6.1f} │ {s["vehicles_per_frame_mean"]:>6.1f}'
         )
 
-    print("─" * 82)
+    print("─" * (70 + name_w))
     print("*** Mejor FPS    [!] Supera 512 MB (límite típico RPi4)")
 
     outliers = [s for s in ordered if s.get("outlier_frames", 0) > 0]

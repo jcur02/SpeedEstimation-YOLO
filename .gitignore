@@ -13,6 +13,11 @@ __pycache__/
 models/*.pt
 *.pt
 
+# Modelos exportados con scripts/export_models.py (se regeneran a partir de los .pt):
+# NCNN exporta un directorio, ONNX un archivo.
+models/*_ncnn_model/
+models/*.onnx
+
 # Videos de prueba (proporcionados por el usuario)
 data/videos/*.mp4
 data/videos/*.avi

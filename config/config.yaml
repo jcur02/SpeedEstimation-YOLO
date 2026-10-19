@@ -22,6 +22,22 @@ detection:
       weights: "yolo11s.pt"
       description: "YOLO11 Small — versión más reciente, liviana"
 
+  # Modelos ya exportados a un formato optimizado (ver scripts/export_models.py).
+  # NUNCA se corren por defecto (resolve_models/apply_overrides los excluyen salvo
+  # que se pidan por su id en --models) para no alterar ninguna corrida existente.
+  # `weights` puede ser un directorio (ej. export NCNN): Ultralytics lo soporta
+  # directo con YOLO(ruta_directorio).
+  exported_models:
+    # Requiere haber generado el export antes (el directorio no se versiona, ver .gitignore):
+    #   python scripts/export_models.py --models yolov8n --format ncnn
+    - id: "yolov8n_ncnn"
+      weights: "yolov8n_ncnn_model"
+      description: "YOLOv8 Nano exportado a NCNN"
+  # Para exportar otro: python scripts/export_models.py --models yolov8s --format ncnn
+  #   - id: "yolov8s_ncnn"
+  #     weights: "yolov8s_ncnn_model"
+  #     description: "YOLOv8 Small exportado a NCNN"
+
   # Clases de vehículos en COCO dataset
   vehicle_classes:
     2: "car"
@@ -74,6 +90,16 @@ roi:
   tolerance_px: 0                # Margen: >0 acepta detecciones ligeramente fuera del borde
   draw_overlay: true             # Dibujar el polígono en la vista previa
   overlay_alpha: 0.20
+
+  # Inferencia sobre el recorte de la ROI (solo benchmarks y tracks; la vista previa tiene su
+  # propio modo `crop` de arriba): el modelo procesa únicamente el rectángulo envolvente de la
+  # ROI + márgenes, no el cuadro completo, y a las cajas se les suma el desplazamiento del
+  # recorte antes de cualquier otra lógica. Requiere una ROI activa. Márgenes en píxeles del
+  # video procesado.
+  crop_inference: false          # false = comportamiento de siempre (cuadro completo)
+  crop_margin_top_px: 120        # los vehículos sobresalen hacia arriba de la calzada (el camión con carga más)
+  crop_margin_side_px: 96        # un vehículo que entra a la ROI tiene media carrocería afuera
+  crop_margin_bottom_px: 16
 
   heatmap:
     sample_mode: "uniform"      # "uniform" | "middle" | "range"
@@ -142,6 +168,8 @@ speed:
   min_window_points: 5             # Mínimo de puntos por ventana
   smoothing_window_metric: 5       # Suavizado en metros (impar, 0 = desactivado)
   skip_pixel_smoothing: true       # Evita suavizar dos veces si el seguimiento ya lo hizo
+  trim_on_jump: true               # Defecto 8: ante un salto imposible, partir la trayectoria y
+                                    # conservar solo el segmento contiguo más largo (false = comportamiento anterior)
 
   filters:
     min_observations: 15           # Observaciones mínimas tras filtrar

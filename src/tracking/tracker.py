@@ -12,6 +12,7 @@ import numpy as np
 from ultralytics import YOLO
 
 from src.tracking.track import Track, TimeBase, smooth_ground_points
+from src.utils.roi import shift_bbox
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,10 @@ class VehicleTracker:
         # class_id (abajo, en update()) se conserva sin tocar en los dos casos.
         self.unify_vehicle_classes = detection_cfg.get("unify_vehicle_classes", False)
         self.device = config.get("benchmark", {}).get("device", "cpu")
+        # Ver VehicleDetector.imgsz: mismo significado, None = no pasar nada nuevo.
+        self.imgsz = config.get("benchmark", {}).get("imgsz")
+        # Ver VehicleDetector._crop_rect: None = cuadro completo (comportamiento de siempre).
+        self._crop_rect = None
 
         models_dir = config.get("paths", {}).get("models", "models/")
         os.makedirs(models_dir, exist_ok=True)
@@ -104,13 +109,19 @@ class VehicleTracker:
             model_id, weights_path, tracker_name, self.device,
         )
         self.model = YOLO(weights_path)
-        self.model.to(self.device)
+        # Ver VehicleDetector: un modelo exportado (NCNN, ONNX, ...) no soporta .to(); el
+        # device ya se le pasa directo a model.track() en cada update().
+        import torch
+        if isinstance(self.model.model, torch.nn.Module):
+            self.model.to(self.device)
 
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
-            logger.warning("No se pudo contar parámetros del modelo %s: %s", model_id, exc)
-            self.num_params = 0
+            # Ver VehicleDetector: un modelo exportado no siempre expone .parameters();
+            # None ("sin dato"), no 0 ("cero parámetros").
+            logger.info("No se pudo contar parámetros del modelo %s (probablemente un formato exportado): %s", model_id, exc)
+            self.num_params = None
 
         self.time_base = TimeBase(source_fps)
         self.source_fps = source_fps
@@ -130,12 +141,35 @@ class VehicleTracker:
         self.source_video: Optional[str] = None
         self.frame_size: Optional[Tuple[int, int]] = None
 
+    def set_crop_rect(self, crop_rect: Optional[Tuple[int, int, int, int]]) -> None:
+        """
+        Activa (o desactiva) el seguimiento sobre un recorte fijo del cuadro
+        (`roi.crop_inference`): `update()` pasa a `model.track()` solo
+        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a todas las cajas, **antes**
+        del filtro de ROI y de crear/alimentar cualquier `Track`, así que
+        las trayectorias y el JSON de tracks quedan en coordenadas del
+        cuadro completo. El estado interno de ByteTrack/BoT-SORT sí opera en
+        coordenadas del recorte, pero como el rectángulo es fijo entre
+        cuadros, la asociación entre cuadros no se ve afectada.
+
+        Parámetros:
+            crop_rect (tuple[int, int, int, int] | None): `(x0, y0, x1, y1)`
+                en píxeles del cuadro completo (`x1`/`y1` exclusivos), tal
+                como lo calcula `ROIFilter.crop_inference_rect()`. None
+                vuelve a seguir sobre el cuadro completo.
+
+        Retorna:
+            None
+        """
+        self._crop_rect = tuple(int(v) for v in crop_rect) if crop_rect is not None else None
+
     def update(self, frame: np.ndarray, frame_idx: int) -> List[Dict[str, Any]]:
         """
         Procesa un frame en modo seguimiento y retorna sus detecciones con ID.
 
         Parámetros:
-            frame (numpy.ndarray): imagen BGR (formato OpenCV).
+            frame (numpy.ndarray): imagen BGR (formato OpenCV), **completa**
+                (el recorte, si está activo, se hace acá adentro).
             frame_idx (int): índice del frame, usado para calcular `t_video`
                 con la `TimeBase` de este tracker.
 
@@ -150,8 +184,14 @@ class VehicleTracker:
             Lista vacía si no hay ningún track activo en este frame — es el
             caso NORMAL (nadie en escena momentáneamente), no un error.
         """
-        results = self.model.track(
-            source=frame,
+        if self._crop_rect is not None:
+            crop_x0, crop_y0, crop_x1, crop_y1 = self._crop_rect
+            source = frame[crop_y0:crop_y1, crop_x0:crop_x1]
+        else:
+            source = frame
+
+        track_kwargs = dict(
+            source=source,
             persist=True,  # obligatorio al alimentar frame por frame: mantiene el estado del tracker
             tracker=self.tracker_cfg_path,
             conf=self.conf,
@@ -164,6 +204,9 @@ class VehicleTracker:
             agnostic_nms=True,
             verbose=False,
         )
+        if self.imgsz is not None:
+            track_kwargs["imgsz"] = self.imgsz
+        results = self.model.track(**track_kwargs)
 
         self.frames_processed += 1
 
@@ -188,6 +231,10 @@ class VehicleTracker:
                 continue
 
             bbox_list = [float(v) for v in bbox]
+            if self._crop_rect is not None:
+                # Antes del filtro de ROI y de cualquier Track: de acá en adelante todo es del
+                # cuadro completo.
+                bbox_list = shift_bbox(bbox_list, (crop_x0, crop_y0))
 
             if self.roi_filter is not None and not self.roi_filter.contains(bbox_list):
                 # Fuera de la zona calibrada: no se crea ni alimenta ningún Track con
@@ -339,12 +386,14 @@ class VehicleTracker:
     def get_model_info(self) -> Dict[str, Any]:
         """
         Retorna:
-            dict: `{"model_id", "weights", "parameters_M", "device", "tracker"}`.
+            dict: `{"model_id", "weights", "parameters_M" (None si no está
+            disponible, ver __init__), "device", "tracker", "imgsz"}`.
         """
         return {
             "model_id": self.model_id,
             "weights": self.weights,
-            "parameters_M": round(self.num_params / 1e6, 2),
+            "parameters_M": round(self.num_params / 1e6, 2) if self.num_params is not None else None,
             "device": self.device,
             "tracker": self.tracker_name,
+            "imgsz": self.imgsz,
         }

@@ -30,7 +30,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.tracking.tracker import VehicleTracker
 from src.tracking.quality import TrackingQuality
-from src.utils.metrics import SystemMetrics
+from src.utils.metrics import (
+    SystemMetrics, TemperatureSampler, read_cpu_temp_c, read_swap_used_mb,
+    read_throttled, snapshot_platform_info,
+)
 from src.utils.roi import ROIFilter, load_roi
 
 logger = logging.getLogger(__name__)
@@ -125,6 +128,17 @@ def parse_args() -> argparse.Namespace:
              "--roi-file por sí solo ya activa la ROI (no hace falta --roi además): acá no "
              "hay un modo intermedio donde tenga sentido cargar un archivo de ROI sin usarlo.",
     )
+    parser.add_argument(
+        "--imgsz", type=int, default=None,
+        help="Tamaño de imagen para track(). Default: no pasar nada nuevo (el implícito de "
+             "Ultralytics, 640) — resultados idénticos a los actuales.",
+    )
+    parser.add_argument(
+        "--crop-roi", action="store_true",
+        help="Sigue solo sobre el recorte de la ROI (+ márgenes de roi.crop_margin_*_px) en vez "
+             "del cuadro completo. Implica la ROI activa (no hace falta --roi además): sin "
+             "polígono no hay alrededor de qué recortar.",
+    )
     return parser.parse_args()
 
 
@@ -167,6 +181,11 @@ def apply_overrides(config: dict, args: argparse.Namespace) -> dict:
     if args.roi_file is not None:
         config.setdefault("roi", {})["file"] = args.roi_file
         config["roi"]["enabled"] = True
+    if args.imgsz is not None:
+        config.setdefault("benchmark", {})["imgsz"] = args.imgsz
+    if args.crop_roi:
+        config.setdefault("roi", {})["enabled"] = True
+        config["roi"]["crop_inference"] = True
     return config
 
 
@@ -174,13 +193,21 @@ def resolve_models(config: dict, models_arg: Optional[str]) -> List[dict]:
     """
     Resuelve la lista de modelos a evaluar a partir de `--models`.
 
-    Retorna:
-        list[dict]: entradas de `detection.models` a evaluar.
-    """
-    available = config["detection"]["models"]
-    if models_arg is None:
-        return available
+    Sin `--models`, corre solo `detection.models` (los de siempre).
+    `detection.exported_models` (modelos ya exportados a un formato
+    optimizado, ver `scripts/export_models.py`) nunca se corre por
+    defecto — solo se vuelve candidato cuando se lo pide explícitamente
+    por `--models`, para no alterar ninguna corrida existente.
 
+    Retorna:
+        list[dict]: entradas de `detection.models` (y, si se pidieron por
+        nombre, de `detection.exported_models`) a evaluar.
+    """
+    default_models = config["detection"]["models"]
+    if models_arg is None:
+        return default_models
+
+    available = default_models + config["detection"].get("exported_models", [])
     requested = [m.strip() for m in models_arg.split(",") if m.strip()]
     filtered = [m for m in available if m["id"] in requested]
 
@@ -244,31 +271,38 @@ def peek_video_info(video_path: str) -> Tuple[int, float, int, int]:
 
 
 def find_latest_detection_summary(
-    benchmarks_dir: str, device: str,
+    benchmarks_dir: str, device: str, crop_inference: bool = False,
 ) -> Tuple[Optional[dict], Optional[str], Optional[str]]:
     """
     Busca el JSON de resumen de benchmark de detección pura más reciente en
-    `results/benchmarks/` **que haya corrido en el mismo `device`** que esta
-    corrida de seguimiento, para cuantificar el overhead del tracking.
+    `results/benchmarks/` **que haya corrido en el mismo `device` y con el
+    mismo estado de recorte de ROI** (`roi.crop_inference`) que esta corrida
+    de seguimiento, para cuantificar el overhead del tracking.
 
     Un resumen de otro dispositivo no sirve de referencia: compararía
     tiempos de CPU contra CUDA, lo que puede dar un overhead negativo
-    (imposible) o inflado sin sentido.
+    (imposible) o inflado sin sentido. Con el recorte pasa lo mismo: cambia
+    el tamaño de la entrada de la red, así que un seguimiento sobre el
+    recorte contra una detección sobre el cuadro completo (o al revés) no
+    mide el costo del seguimiento. Un resumen sin la clave `crop_inference`
+    (anterior a esa opción) cuenta como sin recorte.
 
     Parámetros:
         benchmarks_dir (str): directorio donde buscar.
         device (str): dispositivo de esta corrida de seguimiento ("cpu" o
             "cuda"); solo se acepta un resumen que coincida.
+        crop_inference (bool): si esta corrida de seguimiento infiere sobre
+            el recorte de la ROI; solo se acepta un resumen que coincida.
 
     Retorna:
         tuple[dict | None, str | None, str | None]: (contenido del summary
         compatible, su ruta, None) si se encontró uno; si no, (None, None,
-        device_mas_reciente_visto) para poder avisar con qué dispositivo SÍ
-        había resúmenes disponibles. Si no hay ningún resumen (ni siquiera
-        de otro dispositivo), el tercer elemento también es None.
+        descripcion_del_mas_reciente_visto), p. ej. `"device='cpu', sin
+        recorte"`, para poder avisar qué había disponible. Si no hay ningún
+        resumen, el tercer elemento también es None.
     """
     paths = sorted(glob.glob(os.path.join(benchmarks_dir, "summary_*.json")), reverse=True)
-    most_recent_other_device: Optional[str] = None
+    most_recent_other: Optional[str] = None
     for path in paths:
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -276,30 +310,35 @@ def find_latest_detection_summary(
         except (OSError, json.JSONDecodeError):
             continue
         summary_device = data.get("config", {}).get("benchmark", {}).get("device")
-        if summary_device == device:
+        summary_crop = bool(data.get("roi", {}).get("crop_inference", False))
+        if summary_device == device and summary_crop == crop_inference:
             return data, path, None
-        if most_recent_other_device is None:
-            most_recent_other_device = summary_device
-    return None, None, most_recent_other_device
+        if most_recent_other is None:
+            most_recent_other = f"device='{summary_device}', {'con' if summary_crop else 'sin'} recorte de ROI"
+    return None, None, most_recent_other
 
 
 def detection_only_stats(
-    summary_data: Optional[dict], model_id: str, device: str,
+    summary_data: Optional[dict], model_id: str, device: str, crop_inference: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Extrae `fps_mean`/`inference_ms_mean`/`frames_processed` de un modelo
     dentro de un summary de benchmark de detección pura, exigiendo que
-    coincidan tanto `model_id` **como** `device` — mezclar dispositivos
-    produce un overhead sin sentido (hasta negativo, que es imposible).
+    coincidan `model_id`, `device` **y** estado de recorte de ROI — mezclar
+    cualquiera de los dos últimos produce un overhead sin sentido (hasta
+    negativo, que es imposible).
 
     Retorna:
         dict | None: `{"fps_mean", "inference_ms_mean", "frames_processed"}`,
-        o None si no hay summary o el modelo no aparece con ese device.
+        o None si no hay summary o el modelo no aparece con ese device y recorte.
     """
     if summary_data is None:
         return None
     for m in summary_data.get("models", []):
-        if m.get("model_id") == model_id and m.get("device") == device:
+        if (
+            m.get("model_id") == model_id and m.get("device") == device
+            and bool(m.get("crop_inference", False)) == crop_inference
+        ):
             return {
                 "fps_mean": m.get("fps_mean"),
                 "inference_ms_mean": m.get("inference_ms_mean"),
@@ -386,6 +425,11 @@ def run_one_combination(
     tracker.source_video = video_path
     tracker.frame_size = (width, height)
 
+    # roi.crop_inference (validado en main(): exige ROI activa). Se fija antes del calentamiento
+    # para que éste ejercite la misma forma de entrada que la ventana medida.
+    crop_rect = roi_filter.crop_inference_rect() if config.get("roi", {}).get("crop_inference") else None
+    tracker.set_crop_rect(crop_rect)
+
     warmup_frames = config.get("benchmark", {}).get("warmup_frames", 15)
 
     cap = cv2.VideoCapture(video_path)
@@ -394,6 +438,15 @@ def run_one_combination(
 
     inference_times: List[float] = []
     system_samples: List[Dict[str, float]] = []
+
+    # Condiciones de medición (Parte 1.1): capturadas antes del calentamiento y,
+    # más abajo, después del último cuadro medido. Fuera de una Raspberry Pi,
+    # todo esto queda en None (nunca en 0).
+    temp_c_before = read_cpu_temp_c()
+    throttled_before = read_throttled()
+    swap_used_mb_before = read_swap_used_mb()
+    temp_sampler = TemperatureSampler()
+    temp_sampler.start()
 
     try:
         # Calentamiento con inferencia real (no solo cap.read()): el primer
@@ -454,6 +507,18 @@ def run_one_combination(
     finally:
         cap.release()
 
+    temp_c_max = temp_sampler.stop()
+    measurement_conditions = {
+        "temp_c_before": temp_c_before,
+        "temp_c_after": read_cpu_temp_c(),
+        "temp_c_max": temp_c_max,
+        "throttled_before": throttled_before,
+        "throttled_after": read_throttled(),
+        "swap_used_mb_before": swap_used_mb_before,
+        "swap_used_mb_after": read_swap_used_mb(),
+        "platform": snapshot_platform_info(),
+    }
+
     tracker.finalize()
 
     tracks_path = ""
@@ -474,6 +539,7 @@ def run_one_combination(
         "model_id": model_cfg["id"],
         "tracker": tracker_name,
         "device": tracker.device,
+        "imgsz": tracker.imgsz,
         "frames_processed": len(inference_times),
         "fps_mean": float(fps_arr.mean()),
         "fps_std": float(fps_arr.std(ddof=0)),
@@ -489,7 +555,11 @@ def run_one_combination(
         "cpu_percent_mean": float(cpu_arr.mean()),
         "roi_enabled": roi_filter is not None,
         "roi_area_ratio": roi_filter.area_ratio() if roi_filter is not None else None,
+        "crop_inference": crop_rect is not None,
+        "crop_rect": list(crop_rect) if crop_rect is not None else None,
+        "crop_area_ratio": roi_filter.crop_inference_area_ratio() if crop_rect is not None else None,
         "tracks_path": tracks_path,
+        "measurement_conditions": measurement_conditions,
     }
     row.update(quality)
 
@@ -704,18 +774,33 @@ def main() -> None:
         roi_filter = ROIFilter(roi_data, (width, height), config)
         print(f"\nROI activa para este benchmark de seguimiento ({roi_filter.area_ratio() * 100:.1f}% del frame)")
 
-    detection_summary, detection_summary_path, seen_other_device = find_latest_detection_summary(
-        benchmarks_dir, device,
+    if roi_cfg.get("crop_inference"):
+        if roi_filter is None:
+            print(
+                "✗ roi.crop_inference requiere una ROI activa (roi.enabled: true, o pasá "
+                "--roi / --roi-file / --crop-roi): sin polígono no hay alrededor de qué recortar."
+            )
+            sys.exit(1)
+        print(
+            f"Seguimiento sobre el recorte de la ROI: {roi_filter.crop_inference_rect()} "
+            f"({roi_filter.crop_inference_area_ratio() * 100:.1f}% del frame)"
+        )
+
+    crop_inference = bool(roi_cfg.get("crop_inference"))
+    crop_desc = "con recorte de ROI" if crop_inference else "sin recorte de ROI"
+    detection_summary, detection_summary_path, seen_other = find_latest_detection_summary(
+        benchmarks_dir, device, crop_inference,
     )
     if detection_summary_path:
         print(f"\nUsando benchmark de detección pura como referencia de overhead: "
-              f"{detection_summary_path} (device={device})")
+              f"{detection_summary_path} (device={device}, {crop_desc})")
     else:
-        extra = f" (el más reciente disponible fue en device='{seen_other_device}')" if seen_other_device else ""
+        extra = f" (el más reciente disponible fue {seen_other})" if seen_other else ""
+        crop_flag = " --crop-roi" if crop_inference else ""
         print(
-            f"\n⚠ No se encontró un benchmark de detección pura en device='{device}' en {benchmarks_dir}{extra}. "
-            f"Se omite la columna de overhead sin fallar. Corré 'python scripts/run_benchmark.py "
-            f"--device {device}' primero si querés esa comparación."
+            f"\n⚠ No se encontró un benchmark de detección pura en device='{device}', {crop_desc}, "
+            f"en {benchmarks_dir}{extra}. Se omite la columna de overhead sin fallar. Corré "
+            f"'python scripts/run_benchmark.py --device {device}{crop_flag}' primero si querés esa comparación."
         )
 
     logger.info("Iniciando benchmark de seguimiento sobre %s", video_path)
@@ -740,7 +825,7 @@ def main() -> None:
                 print(f"  ✗ Error evaluando {model_cfg['id']} + {tracker_name}: {exc}")
                 continue
 
-            det_stats = detection_only_stats(detection_summary, model_cfg["id"], device)
+            det_stats = detection_only_stats(detection_summary, model_cfg["id"], device, crop_inference)
             if det_stats is not None and det_stats.get("inference_ms_mean"):
                 row["detection_only_fps_mean"] = det_stats["fps_mean"]
                 row["detection_only_inference_ms_mean"] = det_stats["inference_ms_mean"]

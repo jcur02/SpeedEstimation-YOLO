@@ -17,7 +17,10 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import yaml
 
-from src.utils.metrics import SystemMetrics
+from src.utils.metrics import (
+    SystemMetrics, TemperatureSampler, read_cpu_temp_c, read_swap_used_mb,
+    read_throttled, snapshot_platform_info,
+)
 from src.utils.roi import ROIFilter, load_roi
 
 logger = logging.getLogger(__name__)
@@ -143,6 +146,21 @@ class YOLOBenchmark:
         else:
             self.roi_filter = None
 
+        # roi.crop_inference: inferir solo sobre el recorte de la ROI (+ márgenes), calculado
+        # una sola vez acá. Sin ROI no hay polígono alrededor del cual recortar.
+        self.crop_rect = None
+        if roi_cfg.get("crop_inference"):
+            if self.roi_filter is None:
+                raise ValueError(
+                    "roi.crop_inference requiere una ROI activa (roi.enabled: true, o pasá "
+                    "--roi / --roi-file / --crop-roi): sin polígono no hay alrededor de qué recortar."
+                )
+            self.crop_rect = self.roi_filter.crop_inference_rect()
+            logger.info(
+                "Inferencia sobre el recorte de la ROI: %s (%.1f%% del frame)",
+                self.crop_rect, self.roi_filter.crop_inference_area_ratio() * 100,
+            )
+
     def _process_video(self, detector):
         """
         Procesa el video de prueba con un detector ya cargado, midiendo el
@@ -152,14 +170,18 @@ class YOLOBenchmark:
             detector (VehicleDetector): detector ya inicializado.
 
         Retorna:
-            list[dict]: una entrada por frame procesado, con las claves
-            frame_idx, inference_ms, fps, vehicle_count, car_count,
+            tuple[list[dict], dict]: `(frame_data, measurement_conditions)`.
+            `frame_data` trae una entrada por frame procesado, con las
+            claves frame_idx, inference_ms, fps, vehicle_count, car_count,
             truck_count, bus_count, motorcycle_count, avg_confidence,
             cpu_percent, ram_mb, gpu_mem_allocated_mb y gpu_mem_peak_mb
             (estas dos últimas None si no hay CUDA), más las columnas
             adicionales vehicle_count_roi, car_count_roi, truck_count_roi,
             bus_count_roi y motorcycle_count_roi (iguales a sus contrapartes
-            sin sufijo si no hay ROI activa).
+            sin sufijo si no hay ROI activa). `measurement_conditions` trae
+            temp_c_before/after/max, throttled_before/after,
+            swap_used_mb_before/after y platform (ver
+            `src.utils.metrics`) — todo en `None` fuera de una Raspberry Pi.
         """
         warmup_frames = self.benchmark_cfg.get("warmup_frames", 15)
         max_frames = self.benchmark_cfg.get("max_frames", 300)
@@ -173,6 +195,20 @@ class YOLOBenchmark:
         model_frames_dir = os.path.join(self.frames_dir, detector.model_id)
         if save_annotated:
             os.makedirs(model_frames_dir, exist_ok=True)
+
+        # Fijado antes del calentamiento: el calentamiento tiene que ejercitar la misma forma
+        # de entrada (recorte o cuadro completo) que la ventana medida.
+        detector.set_crop_rect(self.crop_rect)
+
+        # Condiciones de medición (Parte 1.1): capturadas inmediatamente antes del
+        # calentamiento y, más abajo, inmediatamente después del último cuadro medido.
+        # Todo lo que no exista en esta plataforma (fuera de una Raspberry Pi) queda en
+        # None -- nunca en 0, que afirmaría "sin throttling"/"sin swap" en vez de "sin dato".
+        temp_c_before = read_cpu_temp_c()
+        throttled_before = read_throttled()
+        swap_used_mb_before = read_swap_used_mb()
+        temp_sampler = TemperatureSampler()
+        temp_sampler.start()
 
         # El calentamiento tiene que ejecutar inferencia de verdad, no solo avanzar el
         # video: la primera llamada real al modelo paga la inicialización del contexto
@@ -261,9 +297,22 @@ class YOLOBenchmark:
                 cv2.imwrite(frame_path, annotated)
 
         cap.release()
-        return frame_data
 
-    def _compute_summary(self, model_info, frame_data):
+        temp_c_max = temp_sampler.stop()
+        measurement_conditions = {
+            "temp_c_before": temp_c_before,
+            "temp_c_after": read_cpu_temp_c(),
+            "temp_c_max": temp_c_max,
+            "throttled_before": throttled_before,
+            "throttled_after": read_throttled(),
+            "swap_used_mb_before": swap_used_mb_before,
+            "swap_used_mb_after": read_swap_used_mb(),
+            "platform": snapshot_platform_info(),
+        }
+
+        return frame_data, measurement_conditions
+
+    def _compute_summary(self, model_info, frame_data, measurement_conditions):
         """
         Calcula estadísticas resumen a partir de los datos de todos los
         frames procesados para un modelo.
@@ -271,6 +320,8 @@ class YOLOBenchmark:
         Parámetros:
             model_info (dict): info del modelo, ver `VehicleDetector.get_model_info`.
             frame_data (list[dict]): datos por frame generados por `_process_video`.
+            measurement_conditions (dict): bloque generado por `_process_video`
+                (temperatura, throttling, swap, plataforma; ver Parte 1.1).
 
         Retorna:
             dict: resumen de métricas del modelo (fps_mean, fps_std, fps_p5,
@@ -300,6 +351,7 @@ class YOLOBenchmark:
             "weights": model_info["weights"],
             "parameters_M": model_info["parameters_M"],
             "device": model_info["device"],
+            "imgsz": model_info.get("imgsz"),
             "frames_processed": len(df),
             "fps_mean": float(df["fps"].mean()),
             "fps_std": float(df["fps"].std(ddof=0)),
@@ -342,6 +394,16 @@ class YOLOBenchmark:
 
         # Defecto 5: conteo crudo, para comparar contra el filtrado por ROI arriba.
         summary["vehicles_per_frame_raw_mean"] = float(df["vehicle_count"].mean())
+
+        # Parte 1.1: condiciones de medición (temperatura, throttling, swap, plataforma).
+        summary["measurement_conditions"] = measurement_conditions
+
+        # Parte 4: inferencia sobre el recorte de la ROI (None si se infirió sobre el cuadro completo).
+        summary["crop_inference"] = self.crop_rect is not None
+        summary["crop_rect"] = list(self.crop_rect) if self.crop_rect is not None else None
+        summary["crop_area_ratio"] = (
+            self.roi_filter.crop_inference_area_ratio() if self.crop_rect is not None else None
+        )
 
         return summary
 
@@ -492,6 +554,11 @@ class YOLOBenchmark:
                 "mode": self.roi_filter.mode if self.roi_filter else None,
                 "polygon_norm": self.roi_filter.polygon_norm if self.roi_filter else None,
                 "area_ratio": self.roi_filter.area_ratio() if self.roi_filter else None,
+                "crop_inference": self.crop_rect is not None,
+                "crop_rect": list(self.crop_rect) if self.crop_rect is not None else None,
+                "crop_area_ratio": (
+                    self.roi_filter.crop_inference_area_ratio() if self.crop_rect is not None else None
+                ),
             },
         }
         with open(json_path, "w", encoding="utf-8") as f:

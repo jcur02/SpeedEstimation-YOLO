@@ -137,6 +137,31 @@ def load_roi(path: str) -> Dict[str, Any]:
     return data
 
 
+def shift_bbox(bbox: List[float], offset: Tuple[int, int]) -> List[float]:
+    """
+    Traslada una caja `[x1, y1, x2, y2]` sumándole un desplazamiento `(ox, oy)`.
+
+    Es la operación que devuelve las cajas calculadas sobre un recorte del
+    cuadro (inferencia sobre el recorte de la ROI, `roi.crop_inference`) al
+    sistema de coordenadas del cuadro completo. Se aplica **antes** de
+    cualquier otra lógica (filtro de ROI, punto de contacto, seguimiento,
+    exportación de tracks), de modo que todo lo posterior recibe
+    coordenadas del cuadro completo, idénticas en significado a las de
+    siempre.
+
+    Parámetros:
+        bbox (list[float]): `[x1, y1, x2, y2]` en coordenadas del recorte.
+        offset (tuple[int, int]): `(ox, oy)`, la esquina superior izquierda
+            del recorte dentro del cuadro completo.
+
+    Retorna:
+        list[float]: `[x1 + ox, y1 + oy, x2 + ox, y2 + oy]`.
+    """
+    ox, oy = offset
+    x1, y1, x2, y2 = bbox
+    return [x1 + ox, y1 + oy, x2 + ox, y2 + oy]
+
+
 def md5_of_frame(frame: np.ndarray) -> str:
     """
     Calcula un hash MD5 robusto de un frame, para detectar si la cámara se
@@ -235,6 +260,12 @@ class ROIFilter:
         self.ground_point_mode = roi_cfg.get("ground_point", "bottom_center")
         self.tolerance_px = roi_cfg.get("tolerance_px", 0)
         self.overlay_alpha = roi_cfg.get("overlay_alpha", 0.20)
+        # Márgenes (en píxeles del video procesado) del recorte para
+        # `roi.crop_inference`; ver `crop_inference_rect()`. Distinto del modo
+        # `crop` de arriba, que recorta justo al rectángulo del polígono.
+        self.crop_margin_top_px = int(roi_cfg.get("crop_margin_top_px", 120))
+        self.crop_margin_side_px = int(roi_cfg.get("crop_margin_side_px", 96))
+        self.crop_margin_bottom_px = int(roi_cfg.get("crop_margin_bottom_px", 16))
 
         self.polygon_norm: List[List[float]] = roi_data["roi_polygon"]
         self.polygon_px = np.array(
@@ -338,6 +369,40 @@ class ROIFilter:
         """
         x, y, w, h = self.bounding_rect
         return frame[y:y + h, x:x + w].copy(), (x, y)
+
+    def crop_inference_rect(self) -> Tuple[int, int, int, int]:
+        """
+        Rectángulo sobre el que se infiere cuando `roi.crop_inference` está
+        activo: el rectángulo envolvente del polígono de la ROI, expandido
+        por los márgenes (`crop_margin_top_px`, `crop_margin_side_px`,
+        `crop_margin_bottom_px`) y recortado a los límites del cuadro.
+
+        Los márgenes existen porque los vehículos sobresalen hacia arriba de
+        la calzada (la ROI marca el suelo) y porque uno que entra a la ROI
+        tiene media carrocería afuera: con poco margen se recortaría y se
+        adquiriría tarde. Se calcula una sola vez; el rectángulo no cambia
+        entre cuadros.
+
+        Retorna:
+            tuple[int, int, int, int]: `(x0, y0, x1, y1)` en píxeles del
+            cuadro completo, con `x1`/`y1` exclusivos (listo para
+            `frame[y0:y1, x0:x1]`).
+        """
+        x, y, w, h = self.bounding_rect
+        x0 = max(0, x - self.crop_margin_side_px)
+        y0 = max(0, y - self.crop_margin_top_px)
+        x1 = min(self.frame_width, x + w + self.crop_margin_side_px)
+        y1 = min(self.frame_height, y + h + self.crop_margin_bottom_px)
+        return x0, y0, x1, y1
+
+    def crop_inference_area_ratio(self) -> float:
+        """
+        Retorna:
+            float: fracción del área del cuadro que cubre el rectángulo de
+            `crop_inference_rect()`, en [0, 1].
+        """
+        x0, y0, x1, y1 = self.crop_inference_rect()
+        return float((x1 - x0) * (y1 - y0)) / float(self.frame_width * self.frame_height)
 
     def restore_bboxes(self, detections: List[Dict[str, Any]], offset: Tuple[int, int]) -> List[Dict[str, Any]]:
         """

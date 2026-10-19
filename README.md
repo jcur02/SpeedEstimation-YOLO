@@ -80,6 +80,11 @@ en `data/videos/`.
 | `--models`     | str  | Lista de `model_id` separados por coma a evaluar (ej. `yolov8n,yolo11n`).      | `None` (todos)         |
 | `--max-frames` | int  | Sobreescribe el número máximo de frames a procesar por video.                | valor de `config.yaml` |
 | `--device`     | str  | Dispositivo de inferencia: `cpu` o `cuda`.                                    | valor de `config.yaml` |
+| `--roi`        | flag | Activa el filtrado por región de interés (requiere `config/roi.json`, ver `select_roi.py`). | `False`                |
+| `--roi-file`   | str  | Ruta del archivo de ROI. Por sí solo **no** activa la ROI: hace falta `--roi` (o `--crop-roi`). | `roi.file` del config  |
+| `--repeats`    | int  | Repite la corrida completa N veces y reporta la desviación estándar del `fps_median` entre repeticiones. | `1`                    |
+| `--imgsz`      | int  | Tamaño de imagen para `predict()`/`track()`. Sin esta opción no se pasa nada nuevo (el implícito de Ultralytics, 640). | `None`                 |
+| `--crop-roi`   | flag | Infiere solo sobre el recorte de la ROI + márgenes (`roi.crop_margin_*_px`), no sobre el cuadro completo; implica la ROI activa. Ver [Modelo optimizado](#modelo-optimizado-exportación-y-recorte-de-roi). | `False`                |
 
 ## Formato de los resultados
 
@@ -370,6 +375,10 @@ adivinar cuál conviene en el hardware real.
 | `--max-frames` | int | `None` | Limita frames por corrida, para pruebas rápidas. |
 | `--fps` | float | `None` | Fuerza los FPS si el video los reporta mal. |
 | `--no-save-tracks` | flag | `False` | No escribe los JSON de trayectorias. |
+| `--roi` | flag | `False` | Descarta, antes de crear cualquier `Track`, las detecciones cuyo punto de contacto cae fuera de la ROI. |
+| `--roi-file` | str | `roi.file` del config | Ruta del archivo de ROI. A diferencia de `run_benchmark.py`, por sí solo **sí** activa la ROI. |
+| `--imgsz` | int | `None` | Tamaño de imagen para `track()`. Sin esta opción no se pasa nada nuevo (640 implícito). |
+| `--crop-roi` | flag | `False` | Sigue solo sobre el recorte de la ROI + márgenes; implica la ROI activa. Ver [Modelo optimizado](#modelo-optimizado-exportación-y-recorte-de-roi). |
 
 ### Controles de teclado (modo seguimiento)
 
@@ -811,6 +820,18 @@ significa que el seguimiento perdió vehículos que el ojo humano sí identific�
 - La geometría de la instalación (altura, ángulo, orientación respecto a la vía) impone un piso
   de error que ningún ajuste de software puede bajar — el banco sintético lo cuantifica.
 
+### Saltos imposibles: qué se conserva de la trayectoria
+
+Un salto entre observaciones consecutivas que implique más de `speed.filters.max_plausible_kmh`
+casi siempre es un cambio de identidad (típicamente durante una oclusión). Con
+`speed.trim_on_jump: true` (el default), cada salto **parte** la trayectoria y se conserva solo
+el segmento contiguo de mayor duración: los puntos previos al salto, que pertenecen al segmento
+corrupto, ya no sesgan el promedio. Las banderas `salto_imposible:N` e `id_switch_suspected`
+siguen apareciendo, más `segmento_recortado:K` (K = observaciones descartadas por el recorte);
+si lo que queda no alcanza `min_observations` o `min_distance_m`, la trayectoria es inválida y
+el `rejection_reason` lo dice. Con `trim_on_jump: false` se vuelve al comportamiento anterior
+(solo se descarta el punto de llegada del salto).
+
 ### Ejemplos de uso
 
 ```bash
@@ -859,14 +880,56 @@ observaciones. Para el número que va al informe, siempre `scripts/estimate_spee
 | Perfiles de velocidad con picos aislados | Cambios de identidad (ID switch) o suavizado insuficiente. |
 | `r_squared` bajo de forma generalizada | Calibración mala, o vehículos que realmente aceleran/frenan/giran (no es necesariamente un error). |
 
+## Modelo optimizado: exportación y recorte de ROI
+
+Dos vías para abaratar la inferencia en la Raspberry Pi 4. Ambas están **desactivadas
+por defecto**: sin las banderas nuevas, los comandos de siempre dan los mismos resultados.
+
+**Vía A — modelo exportado (NCNN u ONNX).**
+
+```bash
+python scripts/export_models.py --models yolov8n,yolov8s --format ncnn    # o --format onnx
+python scripts/run_benchmark.py --models yolov8n_ncnn --device cpu --roi
+```
+
+El export queda junto a los pesos originales en `models/` (NCNN es un directorio, ONNX un
+archivo). Para correrlo, agregalo a `detection.exported_models` en `config.yaml` (hay un
+ejemplo ahí) y pedilo por su `id` con `--models`: esa lista **nunca** corre por defecto.
+En un modelo exportado `parameters_M` queda en `null` (no hay un módulo de PyTorch que
+contar) y el dispositivo se pasa directo en cada inferencia. NCNN está optimizado para
+ARM: en una PC x86 puede salir *más lento* que el `.pt` (en una prueba corta, ~66 ms contra
+~33 ms de `yolov8n` en CPU), así que la comparación que importa es la que se hace en la Pi.
+
+**Vía B — inferir solo sobre el recorte de la ROI** (`--crop-roi`, o `roi.crop_inference:
+true`). El modelo procesa el rectángulo envolvente de la ROI más los márgenes
+`roi.crop_margin_top_px` / `_side_px` / `_bottom_px` (los vehículos sobresalen hacia arriba
+de la calzada, y uno que entra a la ROI tiene media carrocería afuera), no el cuadro
+completo. Con el video de prueba el recorte es ~27 % del cuadro. A las cajas se les suma el
+desplazamiento del recorte **antes** de cualquier otra lógica (filtro de ROI, punto de
+contacto, seguimiento, JSON de tracks), así que todo lo posterior recibe coordenadas del
+cuadro completo. Implica la ROI activa, y el summary registra `crop_inference`, `crop_rect` y
+`crop_area_ratio`. Como cambia el tamaño de entrada de la red, el overhead de seguimiento
+solo se calcula contra un baseline de detección con el **mismo dispositivo y el mismo
+estado de recorte**.
+
+**Condiciones de medición.** El summary de cada modelo trae un bloque
+`measurement_conditions` con temperatura (`temp_c_before/after/max`), `throttled_before/after`
+(`vcgencmd get_throttled`), swap usado antes y después, y la plataforma. Fuera de una
+Raspberry Pi las lecturas que no existen (temperatura, `throttled`) quedan en `null`, nunca
+en `0`. `scripts/verify_benchmark_fix.py` marca como inválida una corrida con throttling
+(`throttled` distinto de `"0x0"`), con swap que subió más de 50 MB, o con `temp_c_max` ≥ 80 °C.
+
 ## Notas para hardware embebido
 
 - El benchmark corre por defecto con `--device cpu` para aproximar las condiciones
   de una Raspberry Pi 4 (sin GPU). Usa `--device cuda` únicamente para desarrollo
   rápido en una PC con GPU NVIDIA.
-- Las gráficas incluyen líneas de referencia en **15 FPS** (mínimo razonable para
-  seguimiento de vehículos en tiempo real) y **512 MB de RAM** (límite típico
-  disponible en una RPi4 de 1 GB tras el sistema operativo).
+- Las gráficas incluyen una línea de referencia en **15 FPS** (mínimo razonable para
+  seguimiento de vehículos en tiempo real). La memoria se grafica como pico de GPU (en
+  CUDA) o RSS del proceso (en CPU), **sin** línea de 512 MB: el RSS incluye el intérprete
+  y las bibliotecas, y el consumo del equipo de desarrollo no es extrapolable a la
+  plataforma embebida. La tabla de consola sí marca con `[!]` los modelos que superan
+  512 MB, solo como referencia gruesa.
 - Para desplegar en una Raspberry Pi 4:
   1. Instala Python 3.9+ y `pip install -r requirements.txt` (usa la versión CPU
      de PyTorch; no existen builds CUDA para RPi4).

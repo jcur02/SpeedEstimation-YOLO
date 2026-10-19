@@ -171,6 +171,11 @@ class SpeedEstimator:
         self.min_window_points = speed_cfg.get("min_window_points", 5)
         self.smoothing_window_metric = speed_cfg.get("smoothing_window_metric", 5)
         self.skip_pixel_smoothing = speed_cfg.get("skip_pixel_smoothing", True)
+        # Defecto 8: al detectar un salto imposible, partir la trayectoria ahí y
+        # conservar solo el segmento contiguo más largo, en vez de solo descartar el
+        # punto de llegada del salto y dejar el segmento corrupto previo (p. ej. una
+        # oclusión) mezclado en el ajuste. Ver _filter_observations().
+        self.trim_on_jump = speed_cfg.get("trim_on_jump", True)
 
         filters_cfg = speed_cfg.get("filters", {})
         self.min_observations = filters_cfg.get("min_observations", 15)
@@ -256,10 +261,19 @@ class SpeedEstimator:
             - **Salto imposible**: desplazamiento entre observaciones
               consecutivas *ya filtradas* que implique una velocidad por
               encima de `max_plausible_kmh`. Casi siempre es un cambio de
-              identidad (el ID saltó de un vehículo a otro). El punto de
-              llegada del salto se descarta y no se usa como ancla para el
-              siguiente salto, para no arrastrar el rechazo en cascada sobre
-              puntos buenos que vengan después.
+              identidad (el ID saltó de un vehículo a otro).
+
+              Con `trim_on_jump` (default `True`): cada salto **parte** la
+              trayectoria en ese punto, y se conserva únicamente el segmento
+              contiguo de mayor duración (`t_video` final − inicial);
+              los demás segmentos (p. ej. el tramo previo a una oclusión,
+              que suele venir corrupto) se descartan por completo y quedan
+              marcados con `segmento_recortado:K`. Con `trim_on_jump=False`:
+              comportamiento anterior, el punto de llegada del salto se
+              descarta y no se usa como ancla para el siguiente salto, para
+              no arrastrar el rechazo en cascada sobre puntos buenos que
+              vengan después — pero los puntos *previos* al salto quedan en
+              el ajuste aunque pertenezcan a un segmento corrupto.
 
         Parámetros:
             observations (list[dict]): observaciones originales del track.
@@ -305,25 +319,75 @@ class SpeedEstimator:
 
         kept_indices = [i for i in range(n) if keep_mask[i]]
         n_jumps = 0
-        last_good: Optional[int] = None
-        for idx in kept_indices:
-            if last_good is None:
-                last_good = idx
-                continue
-            dt = observations[idx]["t_video"] - observations[last_good]["t_video"]
-            if dt <= 0:
-                continue
-            dist_m = float(np.linalg.norm(points_m[idx] - points_m[last_good]))
-            implied_kmh = (dist_m / dt) * _MS_TO_KMH
-            if implied_kmh > self.max_plausible_kmh:
-                keep_mask[idx] = False
-                n_jumps += 1
-            else:
-                last_good = idx
 
-        if n_jumps:
-            flags.append(f"salto_imposible:{n_jumps}")
-            flags.append("id_switch_suspected")
+        if not self.trim_on_jump:
+            # Comportamiento anterior a Defecto 8, sin tocar: descarta solo el punto de
+            # llegada del salto; los puntos previos (incluido un posible segmento
+            # corrupto) quedan en el ajuste.
+            last_good: Optional[int] = None
+            for idx in kept_indices:
+                if last_good is None:
+                    last_good = idx
+                    continue
+                dt = observations[idx]["t_video"] - observations[last_good]["t_video"]
+                if dt <= 0:
+                    continue
+                dist_m = float(np.linalg.norm(points_m[idx] - points_m[last_good]))
+                implied_kmh = (dist_m / dt) * _MS_TO_KMH
+                if implied_kmh > self.max_plausible_kmh:
+                    keep_mask[idx] = False
+                    n_jumps += 1
+                else:
+                    last_good = idx
+
+            if n_jumps:
+                flags.append(f"salto_imposible:{n_jumps}")
+                flags.append("id_switch_suspected")
+        else:
+            # Defecto 8: cada salto parte la trayectoria en segmentos contiguos; al
+            # final se conserva únicamente el de mayor duración.
+            segments: List[List[int]] = []
+            current_segment: List[int] = []
+            last_good = None
+            for idx in kept_indices:
+                if last_good is None:
+                    current_segment = [idx]
+                    last_good = idx
+                    continue
+                dt = observations[idx]["t_video"] - observations[last_good]["t_video"]
+                if dt <= 0:
+                    current_segment.append(idx)
+                    continue
+                dist_m = float(np.linalg.norm(points_m[idx] - points_m[last_good]))
+                implied_kmh = (dist_m / dt) * _MS_TO_KMH
+                if implied_kmh > self.max_plausible_kmh:
+                    n_jumps += 1
+                    segments.append(current_segment)
+                    current_segment = [idx]
+                else:
+                    current_segment.append(idx)
+                last_good = idx
+            if current_segment:
+                segments.append(current_segment)
+
+            if n_jumps:
+                flags.append(f"salto_imposible:{n_jumps}")
+                flags.append("id_switch_suspected")
+
+            if n_jumps and segments:
+                def _segment_duration(seg: List[int]) -> float:
+                    if len(seg) < 2:
+                        return 0.0
+                    return observations[seg[-1]]["t_video"] - observations[seg[0]]["t_video"]
+
+                best_segment = max(segments, key=_segment_duration)
+                best_set = set(best_segment)
+                n_trimmed = sum(1 for idx in kept_indices if idx not in best_set)
+                for idx in kept_indices:
+                    if idx not in best_set:
+                        keep_mask[idx] = False
+                if n_trimmed:
+                    flags.append(f"segmento_recortado:{n_trimmed}")
 
         kept_obs = [observations[i] for i in range(n) if keep_mask[i]]
         kept_pts = points_m[keep_mask]
@@ -355,11 +419,13 @@ class SpeedEstimator:
 
         filtered_obs, filtered_pts, quality_flags = self._filter_observations(observations, points_m)
         n_used = len(filtered_obs)
+        was_trimmed = any(f.startswith("segmento_recortado") for f in quality_flags)
+        trim_suffix = " El segmento más largo tras recortar el salto no alcanza el mínimo." if was_trimmed else ""
 
         if n_used < self.min_observations:
             return False, (
                 n_observations, n_used, quality_flags,
-                f"Solo {n_used} observaciones útiles tras filtrar (mínimo {self.min_observations}).",
+                f"Solo {n_used} observaciones útiles tras filtrar (mínimo {self.min_observations})." + trim_suffix,
             )
 
         t = np.array([obs["t_video"] for obs in filtered_obs], dtype=np.float64)
@@ -369,7 +435,7 @@ class SpeedEstimator:
         if distance_m < self.min_distance_m:
             return False, (
                 n_observations, n_used, quality_flags,
-                f"Desplazamiento total {distance_m:.1f} m menor al mínimo ({self.min_distance_m} m).",
+                f"Desplazamiento total {distance_m:.1f} m menor al mínimo ({self.min_distance_m} m)." + trim_suffix,
             )
 
         duration_s = float(t[-1] - t[0])
