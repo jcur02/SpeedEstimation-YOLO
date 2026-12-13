@@ -219,11 +219,8 @@ class SystemMetrics:
 
 
 # ----------------------------------------------------------------------
-# Instrumentación específica de la plataforma embebida (Raspberry Pi): ninguna
-# de estas lecturas existe en un equipo de escritorio común (Windows, o Linux
-# de escritorio sin el sensor de la Pi), así que todas degradan a `None` en
-# vez de lanzar excepción o inventar un valor como 0 -- un 0 real diría
-# "sin throttling"/"sin swap", que es una afirmación, no la ausencia de dato.
+# Lecturas propias de la Raspberry Pi. Fuera de ella devuelven None y no 0,
+# porque 0 diría "sin throttling" o "sin swap".
 # ----------------------------------------------------------------------
 
 def read_cpu_temp_c() -> Optional[float]:

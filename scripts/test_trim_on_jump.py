@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
-Prueba de la Parte 2 (Defecto 8 — recorte del segmento perturbado):
+Prueba del recorte del segmento perturbado:
 `SpeedEstimator._filter_observations` debe, con `trim_on_jump: true`, partir
 la trayectoria en cada salto imposible y conservar solo el segmento contiguo
 más largo; con `false`, reproducir el comportamiento anterior (descarta solo
 el punto de llegada del salto).
 
-Trayectoria sintética sobre un plano identidad (1 px = 1 m, sin perspectiva),
-así la velocidad real se controla directamente por el desplazamiento en
-píxeles entre observaciones consecutivas — no depende de ninguna calibración
-real ni de ningún archivo en disco.
+Trayectoria sintética sobre un plano identidad (1 px = 1 m, sin perspectiva):
+la velocidad se controla con el desplazamiento en píxeles entre observaciones
+consecutivas, sin calibración real ni archivos en disco.
 
 Script standalone (no pytest, no hay tests/ en este proyecto): imprime ✓/✗
 por caso y sale con código de error si algo falla.
@@ -149,7 +148,7 @@ def main() -> None:
     )
 
     if all_passed:
-        print("\n✓ Defecto 8 (recorte del segmento perturbado) se comporta como se espera.")
+        print("\n✓ El recorte del segmento perturbado se comporta como se espera.")
     else:
         print("\n✗ Algún caso no se comportó como se esperaba — revisar arriba.")
         sys.exit(1)

@@ -46,7 +46,7 @@ class AerialImage:
             center_lat, center_lon (float): coordenadas del centro de la
                 imagen, en grados decimales.
             zoom (int): nivel de zoom de teselas con el que se descargó.
-            width, height (int): dimensiones **reales en píxeles** de la
+            width, height (int): dimensiones reales en píxeles de la
                 imagen guardada (ya multiplicadas por `scale_factor` si se
                 pidió a mayor resolución, ej. `@2x`).
             scale_factor (int): factor de escala de la descarga (2 para

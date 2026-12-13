@@ -3,16 +3,10 @@ Región de interés (ROI): delimita la zona válida de la escena para reducir
 ruido y falsos positivos en las detecciones (carril contrario, parqueos,
 calles de fondo que entran en el encuadre de la cámara).
 
-Aclaración conceptual importante: la ROI **no acelera la inferencia**. YOLO
-redimensiona su entrada a un tamaño fijo (`imgsz`), así que el costo de
-cómputo no depende del área de la escena. El beneficio de la ROI es
-**reducir ruido y falsos positivos**, no ganar FPS. Cualquier ganancia de
-rendimiento vendría de bajar `imgsz`, saltar frames o usar un modelo más
-liviano — no de recortar la escena.
-
-La única excepción es el modo `crop`, que sí puede **mejorar la precisión**
-(no la velocidad): al recortar y reescalar la zona de interés, los vehículos
-lejanos ocupan más píxeles de la entrada de la red y se detectan mejor.
+La ROI filtra detecciones, no acelera la inferencia: YOLO redimensiona su
+entrada a un tamaño fijo, así que el costo no depende del área de la escena.
+El modo `crop` puede mejorar la precisión (no la velocidad), porque los
+vehículos lejanos ocupan más píxeles de la entrada de la red.
 """
 import hashlib
 import json
@@ -141,13 +135,9 @@ def shift_bbox(bbox: List[float], offset: Tuple[int, int]) -> List[float]:
     """
     Traslada una caja `[x1, y1, x2, y2]` sumándole un desplazamiento `(ox, oy)`.
 
-    Es la operación que devuelve las cajas calculadas sobre un recorte del
-    cuadro (inferencia sobre el recorte de la ROI, `roi.crop_inference`) al
-    sistema de coordenadas del cuadro completo. Se aplica **antes** de
-    cualquier otra lógica (filtro de ROI, punto de contacto, seguimiento,
-    exportación de tracks), de modo que todo lo posterior recibe
-    coordenadas del cuadro completo, idénticas en significado a las de
-    siempre.
+    Devuelve las cajas calculadas sobre un recorte del cuadro
+    (`roi.crop_inference`) al sistema de coordenadas del cuadro completo. Se
+    aplica antes del filtro de ROI, del punto de contacto y del seguimiento.
 
     Parámetros:
         bbox (list[float]): `[x1, y1, x2, y2]` en coordenadas del recorte.
@@ -164,7 +154,7 @@ def shift_bbox(bbox: List[float], offset: Tuple[int, int]) -> List[float]:
 
 def md5_of_frame(frame: np.ndarray) -> str:
     """
-    Calcula un hash MD5 robusto de un frame, para detectar si la cámara se
+    Calcula un hash MD5 de un frame, para detectar si la cámara se
     movió respecto a cuando se calibró la ROI.
 
     Reescala el frame a 160x90 en escala de grises antes de hashear, para que
@@ -260,9 +250,8 @@ class ROIFilter:
         self.ground_point_mode = roi_cfg.get("ground_point", "bottom_center")
         self.tolerance_px = roi_cfg.get("tolerance_px", 0)
         self.overlay_alpha = roi_cfg.get("overlay_alpha", 0.20)
-        # Márgenes (en píxeles del video procesado) del recorte para
-        # `roi.crop_inference`; ver `crop_inference_rect()`. Distinto del modo
-        # `crop` de arriba, que recorta justo al rectángulo del polígono.
+        # Márgenes del recorte de `roi.crop_inference` (ver `crop_inference_rect()`);
+        # el modo `crop` recorta justo al rectángulo del polígono.
         self.crop_margin_top_px = int(roi_cfg.get("crop_margin_top_px", 120))
         self.crop_margin_side_px = int(roi_cfg.get("crop_margin_side_px", 96))
         self.crop_margin_bottom_px = int(roi_cfg.get("crop_margin_bottom_px", 16))
@@ -312,10 +301,8 @@ class ROIFilter:
         x1, y1, x2, y2 = bbox
         if self.ground_point_mode == "centroid":
             return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-        # bottom_center es el default porque con el centroide, un camión alto
-        # circulando en el carril contrario proyecta su centro sobre el
-        # carril de interés y entra como falso positivo; con el punto
-        # inferior (donde las llantas tocan el pavimento), no.
+        # Con el centroide, un camión alto del carril contrario proyecta su centro
+        # sobre el carril de interés; el punto inferior no.
         return ((x1 + x2) / 2.0, y2)
 
     def contains(self, bbox: List[float]) -> bool:
@@ -354,10 +341,8 @@ class ROIFilter:
         """
         Recorta el frame al rectángulo envolvente del polígono de la ROI.
 
-        Importante: quien use este modo debe sumar el `offset` retornado a
-        las coordenadas de los bboxes detectados sobre el recorte, para
-        devolverlas al sistema de coordenadas del frame completo — usa
-        `restore_bboxes()` para eso.
+        Las cajas detectadas sobre el recorte hay que devolverlas al sistema
+        del frame completo sumándoles el `offset` retornado (`restore_bboxes()`).
 
         Parámetros:
             frame (numpy.ndarray): frame completo original.
@@ -431,11 +416,9 @@ class ROIFilter:
         """
         Ennegrece todo lo exterior al polígono de la ROI.
 
-        Advertencia: este modo suele **empeorar** las detecciones cercanas al
-        borde del polígono, porque produce una imagen fuera de la
-        distribución de entrenamiento de la red (bordes duros negros que
-        YOLO no vio en entrenamiento). Está incluido para poder compararlo
-        empíricamente contra `filter`/`crop`, no como recomendación por defecto.
+        Suele empeorar las detecciones cercanas al borde del polígono: los
+        bordes negros duros no aparecen en el entrenamiento de YOLO. Está para
+        compararlo contra `filter` y `crop`.
 
         Parámetros:
             frame (numpy.ndarray): frame completo original.

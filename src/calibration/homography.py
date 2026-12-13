@@ -2,12 +2,10 @@
 Ajuste y evaluación de la homografía píxel→metro, y el objeto de solo
 lectura que consumirá la fase de estimación de velocidad.
 
-Esta fase **no calcula velocidades**. Solo produce y verifica la
-transformación de píxeles a metros — una calibración silenciosamente mala
-produce velocidades que parecen razonables pero están sistemáticamente
-equivocadas, por eso la mitad de este módulo trata sobre verificación
-(`_check_degenerate`, `leave_one_out`, `scale_map`) y no sobre el ajuste en
-sí, que es una sola llamada a `cv2.findHomography`.
+No calcula velocidades: solo ajusta y verifica la transformación de píxeles
+a metros. Una calibración mala da velocidades plausibles pero sesgadas, así
+que buena parte del módulo es verificación (`_check_degenerate`,
+`leave_one_out`, `scale_map`); el ajuste es una llamada a `cv2.findHomography`.
 """
 import json
 import logging
@@ -28,7 +26,7 @@ class HomographyCalibration:
     Ajusta una homografía píxel→metro a partir de pares de puntos de
     correspondencia, y cuantifica qué tan confiable es.
 
-    Válida **solo para puntos sobre el plano de la calzada**: un vehículo en
+    Válida solo para puntos sobre el plano de la calzada: un vehículo en
     una rampa o sobre otro plano produce, con esta misma matriz, una
     conversión a metros sin sentido.
     """
@@ -88,15 +86,15 @@ class HomographyCalibration:
         Detecta configuraciones de puntos que producen homografías
         inestables, sin bloquear el ajuste: solo advierte.
 
-        - **Colinealidad**: si tres puntos cualesquiera son casi colineales
+        - Colinealidad: si tres puntos cualesquiera son casi colineales
           (área del triángulo pequeña respecto al tamaño del conjunto), la
           solución es degenerada — tres puntos colineales entre cuatro
           arruinan el ajuste.
-        - **Cobertura**: si el casco convexo de los puntos cubre poco del
-          frame, la homografía va a **extrapolar** fuera de esa zona, y la
+        - Cobertura: si el casco convexo de los puntos cubre poco del
+          frame, la homografía va a extrapolar fuera de esa zona, y la
           extrapolación en perspectiva se degrada rápido. Es el error más
           común: marcar los cuatro puntos muy juntos.
-        - **Reparto**: si todos los puntos están en la mitad cercana o en la
+        - Reparto: si todos los puntos están en la mitad cercana o en la
           lejana de la escena, conviene repartirlos en el rango de
           profundidad donde después se medirán velocidades.
 
@@ -108,11 +106,9 @@ class HomographyCalibration:
         n = len(pts)
 
         bbox = pts.max(axis=0) - pts.min(axis=0)
-        # Umbral relativo al tamaño del propio conjunto de puntos (su caja
-        # envolvente), no al frame completo: eso ya lo cubre `hull_ratio` por
-        # separado. 1% de esa área basta para atrapar triples genuinamente
-        # degenerados (colineales o casi) sin marcar como sospechosa
-        # cualquier terna moderadamente alineada en una configuración normal.
+        # Umbral relativo a la caja envolvente de los puntos, no al frame (eso lo
+        # cubre `hull_ratio`). 1% de esa área atrapa ternas colineales o casi sin
+        # marcar las moderadamente alineadas.
         point_set_area = float(bbox[0] * bbox[1])
         min_triangle_area = 0.01 * point_set_area if point_set_area > 0 else 0.0
 
@@ -153,7 +149,7 @@ class HomographyCalibration:
         Con exactamente 4 puntos, `cv2.findHomography` da la solución exacta
         con `method=0`. Con más de 4, `method=0` ajusta por mínimos
         cuadrados sobre todos los puntos. `method="ransac"` usa
-        `cv2.RANSAC`, con `ransac_threshold_m` **en metros** — el umbral se
+        `cv2.RANSAC`, con `ransac_threshold_m` en metros — el umbral se
         aplica en el espacio de destino (mundo), no en píxeles; pasarle un
         valor pensado en píxeles es un error frecuente.
 
@@ -222,7 +218,7 @@ class HomographyCalibration:
 
     def residuals(self) -> np.ndarray:
         """
-        Error de reproyección de cada punto, en **metros**: proyecta cada
+        Error de reproyección de cada punto, en metros: proyecta cada
         punto en píxeles al plano métrico con `H` y mide la distancia
         euclidiana contra la coordenada del mundo declarada.
 
@@ -469,10 +465,9 @@ class HomographyCalibration:
 
 class CalibratedPlane:
     """
-    Objeto liviano de solo lectura que expone una calibración ya guardada,
-    para que la fase de velocidad convierta puntos de imagen a metros sin
-    volver a ajustar nada. Mantenido mínimo y estable a propósito: es el
-    contrato entre esta fase y la siguiente.
+    Objeto de solo lectura que expone una calibración ya guardada, para que la
+    estimación de velocidad convierta puntos de imagen a metros sin volver a
+    ajustar nada.
     """
 
     def __init__(self, data: Dict[str, Any]) -> None:
@@ -602,7 +597,7 @@ class CalibratedPlane:
             bool: True si coincide (o si no hay hash de referencia guardado
             para comparar), False si difiere.
         """
-        from src.utils.roi import md5_of_frame  # reutiliza el mismo hash robusto que usa la ROI
+        from src.utils.roi import md5_of_frame  # mismo hash que usa la ROI
 
         if not self._reference_md5:
             return True

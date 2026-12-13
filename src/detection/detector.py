@@ -57,17 +57,12 @@ class VehicleDetector:
         self.vehicle_classes = detection_cfg.get("vehicle_classes", {})
         self.confidence_threshold = detection_cfg.get("confidence_threshold", 0.40)
         self.iou_threshold = detection_cfg.get("iou_threshold", 0.45)
-        # Nombre de presentación unificado; class_id SIEMPRE queda sin tocar (ver detect()),
-        # así que cualquier conteo que agrupe por class_id en vez de class_name (como
-        # YOLOBenchmark._process_video o DetectionVisualizer._count_by_class) no se ve
-        # afectado por este flag.
+        # Solo cambia class_name; class_id queda como lo entrega el modelo.
         self.unify_vehicle_classes = detection_cfg.get("unify_vehicle_classes", False)
-        # None = no pasar imgsz a predict()/track(): Ultralytics usa su default
-        # implícito (640), igual que antes de que existiera esta opción.
+        # None = no pasar imgsz, y Ultralytics usa 640.
         self.imgsz = config.get("benchmark", {}).get("imgsz")
-        # Rectángulo (x0, y0, x1, y1) del cuadro completo sobre el que se infiere, o None =
-        # cuadro completo (comportamiento de siempre). Lo fija quien tenga la ROI, vía
-        # set_crop_rect(); ver roi.crop_inference.
+        # (x0, y0, x1, y1) del recorte sobre el que se infiere, o None para el cuadro completo.
+        # Se fija con set_crop_rect().
         self._crop_rect = None
 
         models_dir = config.get("paths", {}).get("models", "models/")
@@ -76,16 +71,14 @@ class VehicleDetector:
 
         logger.info("Cargando modelo %s (%s) en dispositivo %s...", model_id, weights_path, self.device)
         self.model = YOLO(weights_path)
-        # Un modelo exportado (NCNN, ONNX, ...) no soporta .to(): Ultralytics lo rechaza con
-        # TypeError y espera el device directo en predict(), que detect() ya pasa en cada
-        # llamada. Solo un modelo PyTorch (.pt) se mueve acá. Mismo criterio que usa
-        # Ultralytics internamente (Model._check_is_pytorch_model).
+        # Un modelo exportado (NCNN, ONNX) no soporta .to() y falla con TypeError; el
+        # device va directo en cada predict(). Solo un modelo PyTorch se mueve acá.
         import torch
         if isinstance(self.model.model, torch.nn.Module):
             self.model.to(self.device)
 
-        # Forma de entrada FIJA de un export (None en un .pt, que es dinámico). Ultralytics la
-        # impone siempre: un imgsz pasado a predict() se ignora (ver src/utils/export_info.py).
+        # Forma de entrada fija de un export (None en un .pt). Ultralytics la impone e ignora
+        # el imgsz que se pase a predict() (ver src/utils/export_info.py).
         self.model_input_shape = read_export_input_shape(weights_path)
         self._shape_checked = False
         if self.model_input_shape is not None and self.imgsz is not None:
@@ -97,10 +90,7 @@ class VehicleDetector:
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
-            # Un modelo exportado (NCNN, OpenVINO, ...) no siempre expone
-            # .model como un nn.Module de PyTorch con .parameters(): acá no
-            # hay "parámetros" que contar de la misma forma, no es un error.
-            # None (no 0) dice "dato no disponible", no "modelo sin parámetros".
+            # Un export no siempre expone .parameters(). None significa "sin dato", no 0.
             logger.info("No se pudo contar parámetros del modelo %s (probablemente un formato exportado): %s", model_id, exc)
             self.num_params = None
 
@@ -114,16 +104,16 @@ class VehicleDetector:
 
     def set_crop_rect(self, crop_rect):
         """
-        Activa (o desactiva) la inferencia sobre un recorte fijo del cuadro
-        (`roi.crop_inference`): `detect()` pasa al modelo solo
-        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a las cajas devueltas, así
-        que quien llama sigue recibiendo coordenadas del cuadro completo.
+        Activa o desactiva la inferencia sobre un recorte fijo del cuadro
+        (`roi.crop_inference`). `detect()` le pasa al modelo solo
+        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a las cajas devueltas, así que
+        quien llama sigue recibiendo coordenadas del cuadro completo.
 
         Parámetros:
             crop_rect (tuple[int, int, int, int] | None): `(x0, y0, x1, y1)`
-                en píxeles del cuadro completo (`x1`/`y1` exclusivos), tal
-                como lo calcula `ROIFilter.crop_inference_rect()`. None
-                vuelve a inferir sobre el cuadro completo.
+                en píxeles del cuadro completo, con `x1` e `y1` exclusivos
+                (ver `ROIFilter.crop_inference_rect()`). None vuelve al cuadro
+                completo.
 
         Retorna:
             None
@@ -139,7 +129,7 @@ class VehicleDetector:
         sistema de coordenadas del cuadro completo.
 
         Parámetros:
-            frame (numpy.ndarray): imagen BGR (formato OpenCV), **completa**.
+            frame (numpy.ndarray): imagen BGR (formato OpenCV), completa.
 
         Retorna:
             list[dict]: lista de detecciones. Cada detección tiene la forma:
@@ -157,7 +147,7 @@ class VehicleDetector:
             source = frame
 
         if not self._shape_checked:
-            # Una sola vez, con la entrada real (cuadro o recorte): ¿el export fue hecho para esta forma?
+            # Una sola vez, con la entrada real: avisa si el export se hizo para otra forma.
             self._shape_checked = True
             warning = shape_mismatch_warning(
                 self.model_id, self.model_input_shape, source.shape[0], source.shape[1], self.imgsz or 640,
@@ -170,10 +160,8 @@ class VehicleDetector:
             conf=self.confidence_threshold,
             iou=self.iou_threshold,
             device=self.device,
-            # Evita cajas duplicadas de clases distintas sobre un mismo objeto: el NMS por
-            # defecto de Ultralytics solo compara cajas DENTRO de cada clase, así que una
-            # caja "car" y una "truck" casi idénticas sobre el mismo vehículo sobreviven
-            # las dos. agnostic_nms las compara entre sí también.
+            # El NMS por defecto solo compara cajas de la misma clase, y un mismo vehículo
+            # detectado como "car" y como "truck" sobrevive duplicado.
             agnostic_nms=True,
             verbose=False,
         )
@@ -193,7 +181,7 @@ class VehicleDetector:
             x1, y1, x2, y2 = box.xyxy[0].tolist()
             bbox = [float(x1), float(y1), float(x2), float(y2)]
             if self._crop_rect is not None:
-                # Antes de cualquier otra lógica: de acá en adelante todo es del cuadro completo.
+                # Desde acá todo está en coordenadas del cuadro completo.
                 bbox = shift_bbox(bbox, (crop_x0, crop_y0))
             class_name = "vehiculo" if self.unify_vehicle_classes else self.vehicle_classes[class_id]
             detections.append({
@@ -209,11 +197,9 @@ class VehicleDetector:
         """
         Espera a que terminen las operaciones pendientes en el dispositivo.
 
-        En CUDA la inferencia es asíncrona: la llamada al modelo retorna antes de que el
-        kernel termine. Actualmente la extracción de detecciones sincroniza de forma
-        implícita al convertir tensores a tipos de Python (`int(box.cls[0])`, etc.), pero
-        eso solo ocurre si hay al menos una caja detectada. Esta barrera explícita hace la
-        medición independiente de ese efecto colateral. En CPU es un no-op.
+        En CUDA la inferencia es asíncrona. Convertir las cajas a tipos de Python
+        ya sincroniza, pero solo si hay al menos una caja; esta barrera explícita
+        evita depender de eso al medir tiempos. En CPU no hace nada.
 
         Retorna:
             None

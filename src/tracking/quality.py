@@ -1,24 +1,15 @@
 """
-Métricas de calidad de seguimiento, calculadas SIN verdad de referencia.
+Métricas de calidad de seguimiento, calculadas sin verdad de referencia.
 
-**Advertencia de honestidad metodológica.** Las métricas estándar de
-seguimiento multi-objeto (MOTA, HOTA, IDF1, cambios de identidad reales)
-requieren anotaciones manuales de verdad de referencia (ground truth), que
-este trabajo no posee. Las métricas de este módulo son **indicadores
-indirectos**, calculados únicamente a partir de la geometría de los tracks
-(bordes tocados, desplazamiento, duración) sin ninguna anotación externa.
-Son útiles para **comparar trackers entre sí sobre el mismo video**, que es
-exactamente lo que se necesita en esta fase, pero **no son MOTA ni HOTA y no
-deben reportarse como tales** en el informe. Por eso se nombran de forma que
-no se puedan confundir con las métricas estándar (`identity_instability` en
-vez de "ID switches", por ejemplo).
+MOTA, HOTA o IDF1 requieren anotaciones manuales que este trabajo no tiene.
+Estas son indicadores indirectos que salen de la geometría de los tracks
+(bordes tocados, desplazamiento, duración): sirven para comparar trackers
+sobre el mismo video, pero no son esas métricas y por eso tienen otros
+nombres (`identity_instability` en vez de "ID switches").
 
-Nota sobre `interior_births`/`interior_deaths`: un track puede morir
-legítimamente en el interior del frame si el vehículo se detiene y se queda
-quieto, o si sale por una obstrucción de la escena que no es el borde del
-frame. El indicador sirve para comparar trackers entre sí sobre el mismo
-video, donde esos efectos afectan a ambos por igual, no como medida absoluta
-de calidad.
+`interior_births` e `interior_deaths` cuentan tracks que nacen o mueren lejos
+del borde del cuadro. Un track puede morir ahí de forma legítima (el vehículo
+se detiene, o lo tapa un obstáculo), así que solo vale para comparar.
 """
 import logging
 from typing import Any, Dict, List, Tuple

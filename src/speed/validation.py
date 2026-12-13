@@ -7,11 +7,11 @@ sistema completo, no solo el estimador en aislamiento.
 Guía de interpretación (sesgo contra dispersión) — es la lectura central de
 este módulo, y va también en el README:
 
-    El **sesgo** y la **dispersión** señalan causas distintas y se corrigen
+    El sesgo y la dispersión señalan causas distintas y se corrigen
     distinto.
 
     Sesgo grande con dispersión pequeña —todos los valores desviados en
-    proporción similar— indica un **error de escala en la calibración**. Es
+    proporción similar— indica un error de escala en la calibración. Es
     sistemático y se corrige revisando las coordenadas del mundo, no
     tocando el estimador ni el seguimiento.
 

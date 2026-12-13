@@ -111,12 +111,12 @@ def render_birdseye(
     la verificación visual más convincente de todas.
 
     Cómo se lee: si la calibración es correcta, los bordes de la calle salen
-    **rectos y paralelos**, y el ancho del carril se mantiene constante de
+    rectos y paralelos, y el ancho del carril se mantiene constante de
     cerca a lejos. Si los bordes convergen, se curvan o el carril se
     ensancha con la distancia, la calibración está mal.
 
     Los límites en metros se calculan proyectando las cuatro esquinas del
-    frame, pero **acotados** al entorno de los puntos de calibración más el
+    frame, pero acotados al entorno de los puntos de calibración más el
     margen: sin acotar, la proyección del horizonte tiende a infinito y la
     imagen resultante es inmanejable.
 
@@ -149,15 +149,10 @@ def render_birdseye(
     world_min = np.maximum(corner_min, cal_min)
     world_max = np.minimum(corner_max, cal_max)
 
-    # Con una homografía mal condicionada (puntos casi colineales), las
-    # esquinas del frame pueden proyectarse a coordenadas de mundo
-    # disparatadas, y la intersección de arriba puede colapsar a una rendija
-    # angosta en algún eje aunque no llegue a invertirse. Esa rendija no
-    # refleja nada real del encuadre: es ruido numérico de la extrapolación.
-    # Si algún eje de la intersección queda por debajo del 20% del entorno de
-    # los puntos de calibración (o directamente invertido), para ese eje se
-    # descarta el recorte por esquinas y se usa el entorno de los puntos tal
-    # cual, que es estable por construcción.
+    # Con una homografía mal condicionada las esquinas del frame se proyectan a
+    # coordenadas disparatadas y la intersección puede colapsar a una rendija en
+    # algún eje. Si un eje queda bajo el 20% del entorno de los puntos (o invertido),
+    # se usa el entorno de los puntos para ese eje.
     cal_span = cal_max - cal_min
     result_span = world_max - world_min
     degenerate = (result_span <= 0) | (result_span < 0.2 * cal_span)

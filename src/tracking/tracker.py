@@ -22,10 +22,9 @@ _VALID_TRACKERS = ("bytetrack", "botsort")
 
 class VehicleTracker:
     """
-    Corre un modelo YOLO en `mode="track"` (ByteTrack o BoT-SORT, ambos ya
-    integrados en Ultralytics — no se reimplementa ningún algoritmo de
-    seguimiento a mano) y acumula las trayectorias de cada vehículo en
-    objetos `Track`, indexados por `track_id`.
+    Corre un modelo YOLO en modo seguimiento (ByteTrack o BoT-SORT, de
+    Ultralytics) y acumula las trayectorias de cada vehículo en objetos
+    `Track`, indexados por `track_id`.
     """
 
     def __init__(
@@ -84,40 +83,32 @@ class VehicleTracker:
         self.vehicle_class_ids = list(self.vehicle_classes.keys())
         self.conf = detection_cfg.get("confidence_threshold", 0.40)
         self.iou = detection_cfg.get("iou_threshold", 0.45)
-        # Ver VehicleDetector.unify_vehicle_classes: mismo flag, mismo significado.
-        # class_id (abajo, en update()) se conserva sin tocar en los dos casos.
         self.unify_vehicle_classes = detection_cfg.get("unify_vehicle_classes", False)
         self.device = config.get("benchmark", {}).get("device", "cpu")
-        # Ver VehicleDetector.imgsz: mismo significado, None = no pasar nada nuevo.
+        # None = no pasar imgsz a track().
         self.imgsz = config.get("benchmark", {}).get("imgsz")
-        # Ver VehicleDetector._crop_rect: None = cuadro completo (comportamiento de siempre).
+        # (x0, y0, x1, y1) del recorte sobre el que se sigue, o None para el cuadro completo.
         self._crop_rect = None
 
         models_dir = config.get("paths", {}).get("models", "models/")
         os.makedirs(models_dir, exist_ok=True)
         weights_path = os.path.join(models_dir, weights)
 
-        # Decisión de diseño obligatoria (C): instancia NUEVA de YOLO por
-        # cada combinación (modelo, tracker). Los trackers de Ultralytics
-        # mantienen estado interno entre llamadas (persist=True): si se
-        # reutilizara la misma instancia de YOLO para dos corridas distintas,
-        # los IDs se arrastrarían de una corrida a la otra y el conteo de
-        # vehículos únicos saldría inflado. Por eso este constructor SIEMPRE
-        # crea un YOLO(...) propio — nunca lo recibe como parámetro ni lo
-        # comparte con otro VehicleTracker.
+        # Cada VehicleTracker crea su propio YOLO: el tracker de Ultralytics guarda estado
+        # entre llamadas (persist=True), y compartir la instancia arrastraría los IDs de
+        # una corrida a la otra.
         logger.info(
             "Cargando modelo %s (%s) con tracker %s en %s...",
             model_id, weights_path, tracker_name, self.device,
         )
         self.model = YOLO(weights_path)
-        # Ver VehicleDetector: un modelo exportado (NCNN, ONNX, ...) no soporta .to(); el
-        # device ya se le pasa directo a model.track() en cada update().
+        # Un modelo exportado no soporta .to(); el device va directo en cada track().
         import torch
         if isinstance(self.model.model, torch.nn.Module):
             self.model.to(self.device)
 
-        # Ver VehicleDetector: forma de entrada fija de un export (None en un .pt), que
-        # Ultralytics impone siempre, ignorando un imgsz pasado a track().
+        # Forma de entrada fija de un export (None en un .pt). Ultralytics la impone e ignora
+        # el imgsz que se pase a track().
         self.model_input_shape = read_export_input_shape(weights_path)
         self._shape_checked = False
         if self.model_input_shape is not None and self.imgsz is not None:
@@ -129,45 +120,37 @@ class VehicleTracker:
         try:
             self.num_params = sum(p.numel() for p in self.model.model.parameters())
         except Exception as exc:
-            # Ver VehicleDetector: un modelo exportado no siempre expone .parameters();
-            # None ("sin dato"), no 0 ("cero parámetros").
+            # Un export no siempre expone .parameters(). None significa "sin dato", no 0.
             logger.info("No se pudo contar parámetros del modelo %s (probablemente un formato exportado): %s", model_id, exc)
             self.num_params = None
 
         self.time_base = TimeBase(source_fps)
         self.source_fps = source_fps
 
-        # ROI: se aplica en update(), justo después de extraer cada detección y antes
-        # de crear/actualizar su Track (ver abajo) — descartando las detecciones cuyo
-        # punto de contacto caiga fuera del polígono, igual que ya hace
-        # `DetectionVisualizer._detect_with_roi` para el modo de solo-detección.
+        # Se aplica en update(), antes de crear o alimentar cualquier Track.
         self.roi_filter = roi_filter
 
         self.tracks: Dict[int, Track] = {}
         self.frames_processed = 0
 
-        # Metadata para `save_tracks()`, seteada por el script que use esta
-        # clase (ver scripts/run_tracking_benchmark.py) una vez que conoce el
-        # video y su resolución.
+        # Los fija el script que usa esta clase, para `save_tracks()`.
         self.source_video: Optional[str] = None
         self.frame_size: Optional[Tuple[int, int]] = None
 
     def set_crop_rect(self, crop_rect: Optional[Tuple[int, int, int, int]]) -> None:
         """
-        Activa (o desactiva) el seguimiento sobre un recorte fijo del cuadro
-        (`roi.crop_inference`): `update()` pasa a `model.track()` solo
-        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a todas las cajas, **antes**
-        del filtro de ROI y de crear/alimentar cualquier `Track`, así que
-        las trayectorias y el JSON de tracks quedan en coordenadas del
-        cuadro completo. El estado interno de ByteTrack/BoT-SORT sí opera en
-        coordenadas del recorte, pero como el rectángulo es fijo entre
-        cuadros, la asociación entre cuadros no se ve afectada.
+        Activa o desactiva el seguimiento sobre un recorte fijo del cuadro
+        (`roi.crop_inference`). `update()` le pasa a `model.track()` solo
+        `frame[y0:y1, x0:x1]` y suma `(x0, y0)` a las cajas antes de filtrar
+        por ROI, así que las trayectorias quedan en coordenadas del cuadro
+        completo. El estado interno del tracker sí trabaja en coordenadas del
+        recorte, lo que no afecta la asociación porque el rectángulo es fijo.
 
         Parámetros:
             crop_rect (tuple[int, int, int, int] | None): `(x0, y0, x1, y1)`
-                en píxeles del cuadro completo (`x1`/`y1` exclusivos), tal
-                como lo calcula `ROIFilter.crop_inference_rect()`. None
-                vuelve a seguir sobre el cuadro completo.
+                en píxeles del cuadro completo, con `x1` e `y1` exclusivos
+                (ver `ROIFilter.crop_inference_rect()`). None vuelve al cuadro
+                completo.
 
         Retorna:
             None
@@ -179,7 +162,7 @@ class VehicleTracker:
         Procesa un frame en modo seguimiento y retorna sus detecciones con ID.
 
         Parámetros:
-            frame (numpy.ndarray): imagen BGR (formato OpenCV), **completa**
+            frame (numpy.ndarray): imagen BGR (formato OpenCV), completa
                 (el recorte, si está activo, se hace acá adentro).
             frame_idx (int): índice del frame, usado para calcular `t_video`
                 con la `TimeBase` de este tracker.
@@ -202,7 +185,7 @@ class VehicleTracker:
             source = frame
 
         if not self._shape_checked:
-            # Una sola vez, con la entrada real (cuadro o recorte): ¿el export fue hecho para esta forma?
+            # Una sola vez, con la entrada real: avisa si el export se hizo para otra forma.
             self._shape_checked = True
             warning = shape_mismatch_warning(
                 self.model_id, self.model_input_shape, source.shape[0], source.shape[1], self.imgsz or 640,
@@ -212,15 +195,14 @@ class VehicleTracker:
 
         track_kwargs = dict(
             source=source,
-            persist=True,  # obligatorio al alimentar frame por frame: mantiene el estado del tracker
+            persist=True,  # mantiene el estado del tracker entre cuadros
             tracker=self.tracker_cfg_path,
             conf=self.conf,
             iou=self.iou,
             classes=self.vehicle_class_ids,
             device=self.device,
-            # Mismo motivo que en VehicleDetector.detect(): sin esto, dos cajas de clases
-            # distintas sobre un mismo vehículo no se suprimen entre sí y el tracker les
-            # abre un track_id separado a cada una (trayectorias fantasma).
+            # Sin esto, dos cajas de clases distintas sobre el mismo vehículo no se suprimen
+            # y el tracker abre un track_id para cada una.
             agnostic_nms=True,
             verbose=False,
         )
@@ -232,10 +214,7 @@ class VehicleTracker:
 
         boxes = results[0].boxes
         if boxes is None or boxes.id is None:
-            # Caso más común de crash en este tipo de código si no se
-            # maneja explícitamente: boxes.id es None cuando no hay ningún
-            # track activo en el frame (video vacío en ese instante, o
-            # ningún vehículo superó new_track_thresh todavía).
+            # boxes.id es None cuando no hay ningún track activo en el cuadro.
             return []
 
         ids = boxes.id.int().cpu().tolist()
@@ -252,13 +231,11 @@ class VehicleTracker:
 
             bbox_list = [float(v) for v in bbox]
             if self._crop_rect is not None:
-                # Antes del filtro de ROI y de cualquier Track: de acá en adelante todo es del
-                # cuadro completo.
+                # Desde acá todo está en coordenadas del cuadro completo.
                 bbox_list = shift_bbox(bbox_list, (crop_x0, crop_y0))
 
             if self.roi_filter is not None and not self.roi_filter.contains(bbox_list):
-                # Fuera de la zona calibrada: no se crea ni alimenta ningún Track con
-                # esta detección, así nunca llega a formar parte de ninguna trayectoria.
+                # Fuera de la ROI: no entra a ninguna trayectoria.
                 continue
 
             class_name = "vehiculo" if self.unify_vehicle_classes else self.vehicle_classes[class_id]
@@ -279,11 +256,9 @@ class VehicleTracker:
 
     def synchronize(self) -> None:
         """
-        Espera a que terminen las operaciones pendientes en el dispositivo.
-
-        Mismo motivo que `VehicleDetector.synchronize()`: en CUDA la inferencia es
-        asíncrona, y sin esta barrera una medición de tiempo alrededor de `update()`
-        puede estar midiendo solo el encolado, no la ejecución real. En CPU es un no-op.
+        Espera a que terminen las operaciones pendientes en el dispositivo. En
+        CUDA la inferencia es asíncrona y sin esto un cronómetro alrededor de
+        `update()` mediría solo el encolado. En CPU no hace nada.
 
         Retorna:
             None
@@ -294,21 +269,13 @@ class VehicleTracker:
 
     def reset_state(self) -> None:
         """
-        Limpia todo el estado acumulado por este tracker: los `Track` propios
-        (`self.tracks`), el contador de frames procesados, y el estado interno
-        del tracker de Ultralytics (BYTETrack/BoT-SORT) — posiciones, filtros
-        de Kalman y el contador de IDs.
+        Limpia los `Track` acumulados, el contador de cuadros y el estado
+        interno del tracker de Ultralytics (filtros de Kalman y contador de
+        IDs). Se usa después del calentamiento, para que los vehículos vistos
+        ahí no cuenten en la ventana medida.
 
-        Pensado para usarse después de un calentamiento con inferencia real
-        (ver `scripts/run_tracking_benchmark.py`): `model.track(...,
-        persist=True)` mantiene estado entre llamadas, así que sin este reset
-        los vehículos "vistos" durante el calentamiento ensuciarían el conteo
-        de IDs únicos y las trayectorias de la ventana que sí se mide.
-
-        Si la versión de Ultralytics instalada no expone el tracker interno
-        donde se esperaba (`model.predictor.trackers`), se advierte y se
-        continúa solo con el reset del estado propio — mejor una limpieza
-        parcial que una excepción.
+        Si la versión de Ultralytics no expone el tracker interno donde se
+        espera (`model.predictor.trackers`), avisa y limpia solo el estado propio.
 
         Retorna:
             None
@@ -361,14 +328,9 @@ class VehicleTracker:
 
     def save_tracks(self, path: str) -> str:
         """
-        Escribe el JSON de trayectorias: el entregable principal de esta
-        fase, que será la entrada directa de la etapa de estimación de
-        velocidad.
-
-        Importante: el campo `source_fps` queda destacado en el encabezado
-        a propósito. La etapa de velocidad debe leer el tiempo directamente
-        de `t_video` en cada observación (ya calculado con `TimeBase`),
-        **nunca recalcularlo con un reloj** — ver el docstring de `TimeBase`.
+        Escribe el JSON de trayectorias, que es la entrada de la etapa de
+        velocidad. Esa etapa lee `t_video` de cada observación (ya calculado
+        con `TimeBase`) y no lo recalcula.
 
         Parámetros:
             path (str): ruta de salida, típicamente

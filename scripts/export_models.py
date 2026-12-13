@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """
-Exporta modelos YOLO ya configurados a un formato optimizado para inferencia
-(NCNN por defecto; ONNX también soportado), como insumo para comparar un
-"modelo optimizado" contra los .pt originales (Parte 3 de PROMPT_fase_final.md).
+Exporta modelos YOLO a un formato optimizado para inferencia (NCNN por
+defecto; también ONNX), para compararlos contra los .pt originales.
 
-**La forma de entrada importa.** Un export tiene forma fija (`--imgsz`), y
-Ultralytics la impone siempre (un `imgsz` pasado después a `predict()` se
-ignora). Un `.pt` procesa un cuadro de 1024x576 a 384x640 y un recorte de
-801x199 a 160x640; si el export se hace con el default cuadrado 640x640, el
-modelo recibe una imagen con 44 %–75 % de relleno gris y detecta distinto que
-el `.pt`. Exportá con la forma real de lo que vas a inferir:
+Un export tiene forma de entrada fija (`--imgsz`) que Ultralytics impone; el
+`imgsz` que se pase después a `predict()` se ignora. Un `.pt` procesa un cuadro
+de 1024x576 a 384x640 y un recorte de 801x199 a 160x640. Con el default
+cuadrado 640x640 el modelo recibe entre 44 % y 75 % de relleno gris y detecta
+distinto que el `.pt`, así que conviene exportar con la forma real:
 
     --imgsz 384,640   cuadros completos de 1024x576
     --imgsz 160,640   recorte de ROI (--crop-roi) de ~801x199
@@ -140,12 +138,12 @@ def export_one(weights_path: str, model_id: str, fmt: str, imgsz: Union[int, Lis
     """
     Exporta `weights_path` y deja el resultado junto a los pesos originales.
 
-    Se exporta desde una **copia temporal** de los pesos: Ultralytics nombra
+    Se exporta desde una copia temporal de los pesos: Ultralytics nombra
     la salida a partir del archivo de pesos y la escribe sin preguntar, así
     que exportar dos formas del mismo modelo directamente sobre `models/`
     pisaría la primera.
 
-    El tag va **antes** de `_ncnn_model`: Ultralytics decide el formato al
+    El tag va antes de `_ncnn_model`: Ultralytics decide el formato al
     cargar buscando esa subcadena literal en el nombre, así que
     `yolov8s_ncnn_crop_model` no se reconoce como NCNN (`TypeError: not a
     supported model format`) y `yolov8s_crop_ncnn_model` sí.

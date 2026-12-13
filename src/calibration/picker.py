@@ -51,7 +51,7 @@ def parse_latlon(texto: str) -> Optional[Tuple[float, float, str, str]]:
         tuple[float, float, str, str] | None: `(lat, lon, lat_str, lon_str)`
         si el texto produce exactamente dos números, o `None` si no. Las dos
         últimas posiciones son las subcadenas numéricas originales (sin el
-        símbolo de grado ni espacios, pero **antes** de convertir a float):
+        símbolo de grado ni espacios, pero antes de convertir a float):
         son las que hay que pasarle a `LocalENU.validate_precision()`, nunca
         `str(lat)`/`str(lon)` reconstruidas desde el float, porque la
         conversión a float no garantiza reproducir la cantidad exacta de
@@ -334,13 +334,9 @@ class CalibrationPicker:
             `None` si el usuario cerró la ventana sin guardar.
         """
         self._build_ui()
-        # El ajuste inicial de zoom NO se hace acá: recién construida, la
-        # ventana todavía no fue dibujada por el gestor de ventanas y
-        # winfo_width()/height() del lienzo devuelven un tamaño mínimo
-        # ficticio (no el real), lo que produciría un zoom degenerado. En
-        # cambio, se engancha al primer evento <Configure> real de cada
-        # lienzo (ver `_on_canvas_configure`), que es cuando Tkinter ya
-        # conoce su tamaño verdadero.
+        # El ajuste inicial de zoom se hace en el primer <Configure> de cada lienzo
+        # (`_on_canvas_configure`): recién construida la ventana, winfo_width() y
+        # winfo_height() devuelven un tamaño mínimo ficticio.
         self.root.update_idletasks()
 
         self._maybe_recover_draft()
@@ -355,7 +351,7 @@ class CalibrationPicker:
 
     # ------------------------------------------------------------------
     # Conversión de coordenadas del lienzo de la cámara (nombres explícitos
-    # pedidos por el diseño: nunca mezclar coordenadas de lienzo y de frame)
+    # para no mezclar coordenadas de lienzo y de frame)
     # ------------------------------------------------------------------
 
     def canvas_to_frame(self, cx: float, cy: float) -> Tuple[float, float]:
@@ -655,10 +651,8 @@ class CalibrationPicker:
         photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
         canvas.delete("all")
         canvas.create_image(0, 0, anchor="nw", image=photo)
-        # Tkinter NO conserva referencias a las imágenes que muestra: si no
-        # guardamos `photo` como atributo de la instancia, el recolector de
-        # basura la descarta en cuanto termina esta función y el lienzo
-        # queda en blanco. Es el fallo más común de Tkinter con imágenes.
+        # Tkinter no guarda referencia a la imagen: sin este atributo el recolector
+        # de basura la descarta y el lienzo queda en blanco.
         if which == "cam":
             self._cam_photo = photo
         else:
@@ -729,11 +723,8 @@ class CalibrationPicker:
             return
         lat, lon, lat_str, lon_str = parsed
 
-        # Heurística de coordenadas invertidas: en Costa Rica la longitud
-        # ronda -84 y la latitud ronda 9, así que si el primer valor no
-        # puede ser una latitud válida pero sí una longitud, y el segundo
-        # valor sí podría ser una latitud válida, es casi seguro que el
-        # usuario pegó lon,lat en vez de lat,lon.
+        # Coordenadas invertidas: si el primer valor no puede ser latitud pero el
+        # segundo sí (en Costa Rica lon ≈ -84, lat ≈ 9), pegó lon,lat.
         if abs(lat) > 90.0 and abs(lon) <= 90.0:
             swap = messagebox.askyesno(
                 "¿Coordenadas invertidas?",

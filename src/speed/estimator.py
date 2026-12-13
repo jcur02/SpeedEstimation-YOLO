@@ -1,26 +1,15 @@
 """
 Estimación de velocidad vehicular a partir de trayectorias ya calibradas.
 
-Dos decisiones técnicas obligatorias gobiernan este módulo:
+El tiempo sale siempre de `t_video` (`frame_idx / source_fps`, calculado en la
+fase de seguimiento, ver `src.tracking.track.TimeBase`) y nunca de un reloj del
+sistema: en la Raspberry Pi el procesamiento va más lento que tiempo real y el
+reloj de pared subestimaría todas las velocidades.
 
-A. **El tiempo sale siempre de `t_video`, nunca de un reloj.** Cada observación de
-   una trayectoria ya trae su instante calculado en la fase de seguimiento como
-   `frame_idx / source_fps` (ver `src.tracking.track.TimeBase`). Usalo tal cual.
-   Nunca lo recalcules con `time.time()`, `time.perf_counter()` ni ningún reloj del
-   sistema. En la Raspberry Pi el procesamiento correrá más lento que tiempo real;
-   medir con el reloj de pared subestimaría todas las velocidades por el cociente
-   entre ambas tasas. Es un error silencioso: los números salen plausibles,
-   simplemente están mal.
-
-B. **La distancia acumulada NO es el estimador principal.** Sumar las distancias
-   entre puntos consecutivos y dividir entre el tiempo está sesgado hacia arriba, y
-   el sesgo crece con el ruido: la longitud de arco es una suma de magnitudes
-   siempre positivas, así que cada perturbación aleatoria del punto de contacto
-   *agrega* recorrido, nunca lo quita. Un vehículo perfectamente quieto con ruido de
-   medición acumula distancia y aparenta moverse. El estimador correcto (`estimate`,
-   por ventana deslizante) ajusta posición contra tiempo: el ruido de media cero se
-   cancela en el ajuste en vez de acumularse. `estimate_cumulative` existe solo como
-   comparación, explícitamente marcada como sesgada.
+El estimador principal (`estimate`) ajusta posición contra tiempo en una
+ventana deslizante, así que el ruido de media cero se cancela. `estimate_cumulative`
+suma distancias entre puntos consecutivos, queda sesgado hacia arriba cuando hay
+ruido y está solo para comparar.
 """
 import json
 import logging
@@ -35,9 +24,7 @@ from src.tracking.track import smooth_ground_points
 
 logger = logging.getLogger(__name__)
 
-# Conversión de m/s a km/h. Se hace SOLO al exponer resultados; todo el cálculo
-# interno (metros, segundos) se queda en unidades SI para no arrastrar el factor
-# de conversión por los ajustes numéricos.
+# La conversión a km/h se hace solo al exponer resultados; el cálculo interno va en m y s.
 _MS_TO_KMH = 3.6
 _KMH_TO_MS = 1.0 / _MS_TO_KMH
 
@@ -171,10 +158,8 @@ class SpeedEstimator:
         self.min_window_points = speed_cfg.get("min_window_points", 5)
         self.smoothing_window_metric = speed_cfg.get("smoothing_window_metric", 5)
         self.skip_pixel_smoothing = speed_cfg.get("skip_pixel_smoothing", True)
-        # Defecto 8: al detectar un salto imposible, partir la trayectoria ahí y
-        # conservar solo el segmento contiguo más largo, en vez de solo descartar el
-        # punto de llegada del salto y dejar el segmento corrupto previo (p. ej. una
-        # oclusión) mezclado en el ajuste. Ver _filter_observations().
+        # Ante un salto imposible, parte la trayectoria y conserva el segmento más largo
+        # (ver _filter_observations).
         self.trim_on_jump = speed_cfg.get("trim_on_jump", True)
 
         filters_cfg = speed_cfg.get("filters", {})
@@ -252,28 +237,16 @@ class SpeedEstimator:
         retornada.
 
         Categorías, en el orden en que se aplican:
-            - **Fuera de la zona calibrada**: el punto cae fuera del casco
-              convexo de los puntos de calibración, más `hull_margin_m` de
-              margen. Ahí la homografía extrapola y no es confiable.
-            - **Escala excesiva**: `plane.scale_at()` por encima de
-              `max_scale_cm_per_px`. Ahí el ruido de un píxel vale demasiados
-              centímetros como para confiar en la posición.
-            - **Salto imposible**: desplazamiento entre observaciones
-              consecutivas *ya filtradas* que implique una velocidad por
-              encima de `max_plausible_kmh`. Casi siempre es un cambio de
-              identidad (el ID saltó de un vehículo a otro).
-
-              Con `trim_on_jump` (default `True`): cada salto **parte** la
-              trayectoria en ese punto, y se conserva únicamente el segmento
-              contiguo de mayor duración (`t_video` final − inicial);
-              los demás segmentos (p. ej. el tramo previo a una oclusión,
-              que suele venir corrupto) se descartan por completo y quedan
-              marcados con `segmento_recortado:K`. Con `trim_on_jump=False`:
-              comportamiento anterior, el punto de llegada del salto se
-              descarta y no se usa como ancla para el siguiente salto, para
-              no arrastrar el rechazo en cascada sobre puntos buenos que
-              vengan después — pero los puntos *previos* al salto quedan en
-              el ajuste aunque pertenezcan a un segmento corrupto.
+            - Fuera de la zona calibrada: el punto cae fuera del casco convexo
+              de los puntos de calibración más `hull_margin_m`. Ahí la
+              homografía extrapola.
+            - Escala excesiva: `plane.scale_at()` supera `max_scale_cm_per_px`.
+            - Salto imposible: el desplazamiento entre observaciones
+              consecutivas ya filtradas implica más de `max_plausible_kmh`;
+              casi siempre es un cambio de ID. Con `trim_on_jump` (default)
+              cada salto parte la trayectoria y se conserva solo el segmento
+              de mayor duración (`segmento_recortado:K`). Sin `trim_on_jump`
+              se descarta únicamente el punto de llegada del salto.
 
         Parámetros:
             observations (list[dict]): observaciones originales del track.
@@ -321,9 +294,7 @@ class SpeedEstimator:
         n_jumps = 0
 
         if not self.trim_on_jump:
-            # Comportamiento anterior a Defecto 8, sin tocar: descarta solo el punto de
-            # llegada del salto; los puntos previos (incluido un posible segmento
-            # corrupto) quedan en el ajuste.
+            # Descarta solo el punto de llegada del salto.
             last_good: Optional[int] = None
             for idx in kept_indices:
                 if last_good is None:
@@ -344,8 +315,7 @@ class SpeedEstimator:
                 flags.append(f"salto_imposible:{n_jumps}")
                 flags.append("id_switch_suspected")
         else:
-            # Defecto 8: cada salto parte la trayectoria en segmentos contiguos; al
-            # final se conserva únicamente el de mayor duración.
+            # Cada salto parte la trayectoria en segmentos; se conserva el de mayor duración.
             segments: List[List[int]] = []
             current_segment: List[int] = []
             last_good = None
@@ -564,13 +534,13 @@ class SpeedEstimator:
         self, observations: List[Dict[str, Any]], window_s: Optional[float] = None,
     ) -> Optional[float]:
         """
-        Velocidad actual de un track **todavía en curso**, para overlays en
+        Velocidad actual de un track todavía en curso, para overlays en
         vivo (`DetectionVisualizer`) — no para el análisis final de un track
         ya terminado (usar `estimate()` para eso, que además filtra y agrega
         estadísticos completos).
 
         Ajusta una recta por mínimos cuadrados a `x(t)` e `y(t)` sobre una
-        ventana hacia **atrás** que termina en la última observación
+        ventana hacia atrás que termina en la última observación
         disponible: en vivo no hay observaciones futuras, así que a
         diferencia de `estimate()` (ventana centrada) esta ventana es
         necesariamente causal. Por eso mismo el número mostrado en pantalla
@@ -599,11 +569,7 @@ class SpeedEstimator:
 
         window_s = window_s if window_s is not None else self.window_s
 
-        # Acota el trabajo a lo último de la trayectoria: un track viejo puede
-        # tener miles de observaciones acumuladas, pero solo hace falta un
-        # puñado de segundos recientes para esta lectura instantánea. Sin este
-        # recorte, recalcular sobre el historial completo en cada frame haría
-        # que el costo crezca con la edad del track.
+        # Bastan los últimos segundos; usar todo el historial haría crecer el costo con la edad del track.
         recent = observations[-90:]
 
         ground_points_px = [obs["ground_point"] for obs in recent]
@@ -672,16 +638,13 @@ class SpeedEstimator:
 
     def estimate_cumulative(self, track_dict: Dict[str, Any]) -> TrackSpeed:
         """
-        Estimador de **comparación, explícitamente sesgado hacia arriba**:
-        suma las distancias entre puntos consecutivos (longitud de arco) y
-        divide entre el tiempo total transcurrido.
+        Suma las distancias entre puntos consecutivos (longitud de arco) y
+        divide entre el tiempo total.
 
-        La longitud de arco es una suma de magnitudes siempre positivas: cada
-        perturbación aleatoria del punto de contacto *agrega* recorrido, nunca
-        lo quita. Un vehículo perfectamente quieto con ruido de medición
-        acumula distancia y aparenta moverse, y el sesgo crece con el ruido.
-        Se incluye solo para cuantificar esa diferencia frente a la ventana
-        deslizante — **nunca lo uses como estimador principal.**
+        Queda sesgado hacia arriba: cada perturbación del punto de contacto
+        agrega recorrido y nunca lo quita, así que un vehículo quieto con
+        ruido parece moverse. Está para comparar contra la ventana deslizante,
+        no para usarlo como estimador principal.
 
         Parámetros:
             track_dict (dict): ver `estimate()`.
@@ -726,11 +689,9 @@ class SpeedEstimator:
         aparte) los tracks marcados como `is_stationary` en la fase de
         seguimiento: son vehículos parqueados, no en movimiento.
 
-        Valida que el `frame_size` de las trayectorias coincida con el de la
-        calibración: si difieren, la homografía fue ajustada para otra
-        resolución, y aplicarla igual produciría un error de escala
-        sistemático — exactamente el tipo de fallo silencioso que hay que
-        evitar, así que esto aborta con un error claro en vez de continuar.
+        Aborta si el `frame_size` de las trayectorias no coincide con el de la
+        calibración: la homografía se ajustó para otra resolución y aplicarla
+        daría un error de escala sistemático.
 
         Parámetros:
             tracks_json_path (str): ruta al JSON de trayectorias

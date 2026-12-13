@@ -25,11 +25,9 @@ from src.utils.roi import ROIFilter, load_roi
 
 logger = logging.getLogger(__name__)
 
-# Fracción recortada de cada cola para la media recortada de Defecto 4 (5% = recorte
-# moderado, suficiente para neutralizar uno o dos atípicos sin descartar datos válidos).
+# Fracción que se descarta de cada cola en la media recortada.
 _TRIM_FRAC = 0.05
-# Raíz del proyecto (src/detection/benchmark.py -> src/detection -> src -> raíz),
-# necesaria para invocar el worker aislado como `python -m src.detection.worker`.
+# Raíz del proyecto, para lanzar el worker aislado como `python -m src.detection.worker`.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -37,8 +35,7 @@ def _trimmed_mean(values, trim_frac=_TRIM_FRAC):
     """
     Media recortada: descarta la fracción `trim_frac` de valores más bajos y
     más altos antes de promediar, para que uno o dos atípicos no desplacen
-    el resultado. Implementada con numpy puro para no agregar scipy como
-    dependencia.
+    el resultado.
 
     Parámetros:
         values (array-like): valores a promediar.
@@ -57,13 +54,9 @@ def _trimmed_mean(values, trim_frac=_TRIM_FRAC):
 
 def _counts_by_name(detections, vehicle_classes):
     """
-    Cuenta detecciones por nombre de clase real (car/truck/bus/motorcycle),
-    a partir de `class_id` — nunca de `class_name`. Con
-    `detection.unify_vehicle_classes` activo, `class_name` vale "vehiculo"
-    para todas las detecciones por igual, así que agrupar por ese campo
-    dejaría el conteo por clase real vacío (o, agrupando contra un dict con
-    las 4 claves fijas, directamente un `KeyError`). `class_id` en cambio
-    siempre preserva la clase real que entregó el modelo.
+    Cuenta detecciones por nombre de clase (car/truck/bus/motorcycle) a
+    partir de `class_id`, no de `class_name`: con `unify_vehicle_classes`
+    activo todas las detecciones tienen `class_name == "vehiculo"`.
 
     Parámetros:
         detections (list[dict]): detecciones con clave "class_id".
@@ -146,8 +139,7 @@ class YOLOBenchmark:
         else:
             self.roi_filter = None
 
-        # roi.crop_inference: inferir solo sobre el recorte de la ROI (+ márgenes), calculado
-        # una sola vez acá. Sin ROI no hay polígono alrededor del cual recortar.
+        # roi.crop_inference: inferir solo sobre el recorte de la ROI (con márgenes).
         self.crop_rect = None
         if roi_cfg.get("crop_inference"):
             if self.roi_filter is None:
@@ -196,26 +188,19 @@ class YOLOBenchmark:
         if save_annotated:
             os.makedirs(model_frames_dir, exist_ok=True)
 
-        # Fijado antes del calentamiento: el calentamiento tiene que ejercitar la misma forma
-        # de entrada (recorte o cuadro completo) que la ventana medida.
+        # Antes del calentamiento, para que este use la misma forma de entrada que la medición.
         detector.set_crop_rect(self.crop_rect)
 
-        # Condiciones de medición (Parte 1.1): capturadas inmediatamente antes del
-        # calentamiento y, más abajo, inmediatamente después del último cuadro medido.
-        # Todo lo que no exista en esta plataforma (fuera de una Raspberry Pi) queda en
-        # None -- nunca en 0, que afirmaría "sin throttling"/"sin swap" en vez de "sin dato".
+        # Condiciones de medición, tomadas antes del calentamiento y después del último
+        # cuadro. Lo que la plataforma no expone queda en None (0 diría "sin throttling").
         temp_c_before = read_cpu_temp_c()
         throttled_before = read_throttled()
         swap_used_mb_before = read_swap_used_mb()
         temp_sampler = TemperatureSampler()
         temp_sampler.start()
 
-        # El calentamiento tiene que ejecutar inferencia de verdad, no solo avanzar el
-        # video: la primera llamada real al modelo paga la inicialización del contexto
-        # CUDA, el autotuning de cuDNN y la transferencia de los pesos a la GPU — en este
-        # equipo, ese costo se midió en hasta 22 segundos. Si el calentamiento no corre el
-        # modelo, ese costo cae dentro del frame 0 ya medido y arruina las estadísticas de
-        # todo el modelo (media, std y hasta el orden esperado entre modelos).
+        # El calentamiento corre inferencia real: la primera llamada paga la inicialización
+        # de CUDA y la carga de pesos (hasta 22 s medidos), y no debe caer en el frame 0.
         print(f"  ⏳ Calentamiento ({warmup_frames} frames)...")
         warmed = 0
         for _ in range(warmup_frames):
@@ -273,9 +258,8 @@ class YOLOBenchmark:
                 "gpu_mem_peak_mb": sys_metrics.get("gpu_mem_peak_mb"),
             }
 
-            # Columnas adicionales de ROI, estrictamente al final: si no hay
-            # ROI activa, `inside` es la lista completa de detecciones y
-            # estas columnas quedan idénticas a sus contrapartes sin sufijo.
+            # Sin ROI, `inside` son todas las detecciones y estas columnas
+            # coinciden con las de conteo total.
             if self.roi_filter is not None:
                 inside, _outside = self.roi_filter.filter(detections)
             else:
@@ -321,7 +305,7 @@ class YOLOBenchmark:
             model_info (dict): info del modelo, ver `VehicleDetector.get_model_info`.
             frame_data (list[dict]): datos por frame generados por `_process_video`.
             measurement_conditions (dict): bloque generado por `_process_video`
-                (temperatura, throttling, swap, plataforma; ver Parte 1.1).
+                (temperatura, throttling, swap, plataforma).
 
         Retorna:
             dict: resumen de métricas del modelo (fps_mean, fps_std, fps_p5,
@@ -330,10 +314,9 @@ class YOLOBenchmark:
             entre otros), los campos de ROI (roi_enabled, roi_area_ratio,
             vehicles_per_frame_roi_mean, false_positive_ratio), y al final:
             inference_ms_median/p95/trimmed_mean, fps_median, outlier_frames
-            (estadísticas robustas a atípicos, Defecto 4), gpu_mem_peak_mb
-            (None si no hay CUDA, Defecto 3) y vehicles_per_frame_raw_mean
-            (conteo sin filtrar por ROI, para conservar la comparación;
-            Defecto 5).
+            (estadísticas robustas a atípicos), gpu_mem_peak_mb (None si no
+            hay CUDA) y vehicles_per_frame_raw_mean (conteo sin filtrar por
+            ROI).
 
             Con ROI activa, `vehicles_per_frame_mean`/`_std` reflejan el
             carril de interés (se calculan sobre `vehicle_count_roi`); sin
@@ -378,7 +361,7 @@ class YOLOBenchmark:
             float((total_all - total_inside) / total_all) if roi_enabled and total_all > 0 else None
         )
 
-        # Defecto 4: estadísticas robustas a atípicos, adicionales a mean/std.
+        # Estadísticas robustas a atípicos, además de mean/std.
         inference_ms = df["inference_ms"].to_numpy(dtype=np.float64)
         inference_ms_median = float(np.median(inference_ms))
         summary["inference_ms_median"] = inference_ms_median
@@ -387,19 +370,18 @@ class YOLOBenchmark:
         summary["fps_median"] = float(df["fps"].median())
         summary["outlier_frames"] = int(np.sum(inference_ms > 10 * inference_ms_median))
 
-        # Defecto 3: memoria pico de GPU (None si la corrida fue en CPU).
+        # Memoria pico de GPU (None en CPU).
         if "gpu_mem_peak_mb" in df.columns and df["gpu_mem_peak_mb"].notna().any():
             summary["gpu_mem_peak_mb"] = float(df["gpu_mem_peak_mb"].max())
         else:
             summary["gpu_mem_peak_mb"] = None
 
-        # Defecto 5: conteo crudo, para comparar contra el filtrado por ROI arriba.
+        # Conteo sin filtrar por ROI, para compararlo con el de arriba.
         summary["vehicles_per_frame_raw_mean"] = float(df["vehicle_count"].mean())
 
-        # Parte 1.1: condiciones de medición (temperatura, throttling, swap, plataforma).
         summary["measurement_conditions"] = measurement_conditions
 
-        # Parte 4: inferencia sobre el recorte de la ROI (None si se infirió sobre el cuadro completo).
+        # None si se infirió sobre el cuadro completo.
         summary["crop_inference"] = self.crop_rect is not None
         summary["crop_rect"] = list(self.crop_rect) if self.crop_rect is not None else None
         summary["crop_area_ratio"] = (
@@ -615,11 +597,9 @@ class YOLOBenchmark:
         ax.set_xlabel("Modelo")
         ax.set_ylabel("Inferencia (ms)")
 
-        # Subplot 3: memoria — pico de GPU si la corrida fue en CUDA y hay datos; si no,
-        # RSS del proceso. La línea de 512 MB (límite típico RPi4) se saca en los dos
-        # casos: en CUDA compara magnitudes que no existen en la RPi (no tiene ese
-        # runtime cargado), y en CPU el RSS incluye intérprete y bibliotecas, no solo el
-        # modelo, así que tampoco es comparable directamente contra ese límite.
+        # Subplot 3: pico de memoria de GPU si hay datos; si no, RSS del proceso. No se
+        # dibuja el límite de 512 MB de la RPi4 porque ninguna de las dos cifras es
+        # comparable con él (el RSS incluye intérprete y bibliotecas).
         ax = axes[1, 0]
         has_gpu_mem = "gpu_mem_peak_mb" in df.columns and df["gpu_mem_peak_mb"].notna().any()
         if device == "cuda" and has_gpu_mem:
@@ -632,8 +612,7 @@ class YOLOBenchmark:
             ax.set_ylabel("RAM (MB)")
         ax.set_xlabel("Modelo")
 
-        # Subplot 4: vehículos por frame — si hay ROI activa, crudo vs. filtrado por el
-        # polígono, para que el contraste muestre cuánto ruido mete el parqueo de fondo.
+        # Subplot 4: vehículos por frame; con ROI activa, escena completa vs. dentro del polígono.
         ax = axes[1, 1]
         roi_active = bool(df["roi_enabled"].iloc[0]) if "roi_enabled" in df.columns and not df.empty else False
         if roi_active and "vehicles_per_frame_raw_mean" in df.columns:

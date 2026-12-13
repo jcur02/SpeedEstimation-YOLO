@@ -218,7 +218,7 @@ def print_summary_table(summaries):
     *** el modelo con mejor FPS y con [!] los que superan 512 MB de RAM.
 
     El tiempo de inferencia se muestra como "mediana (media)": la mediana
-    es la cifra principal por ser robusta a atípicos (Defecto 4); la media
+    es la cifra principal por ser robusta a atípicos; la media
     queda entre paréntesis como referencia. Si algún modelo tuvo frames
     atípicos (`outlier_frames > 0`), se advierte al final.
 
@@ -271,7 +271,7 @@ def print_summary_table(summaries):
 def print_reproducibility_summary(all_repeats, benchmarks_dir):
     """
     Con `--repeats > 1`: calcula la desviación estándar de `fps_median`
-    **entre repeticiones** (no entre frames dentro de una corrida) por
+    entre repeticiones (no entre frames dentro de una corrida) por
     modelo, la imprime, y guarda una tabla combinada de todas las
     repeticiones en un CSV con columna `repeat_idx`.
 

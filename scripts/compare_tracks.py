@@ -6,13 +6,13 @@ ejemplo un modelo exportado contra su `.pt`, o inferir sobre el recorte de la
 ROI contra el cuadro completo.
 
 Mide, en este orden:
-  1. **Cajas**: en cada cuadro presente en ambos archivos, el IoU de cada caja
+  1. Cajas: en cada cuadro presente en ambos archivos, el IoU de cada caja
      del candidato contra su mejor caja de la referencia. Si las cajas
      estuvieran desplazadas (p. ej. un recorte sin trasladar de vuelta al
      cuadro completo) el IoU caería a ~0; si el modelo ve lo mismo, ronda 1.
-  2. **Tracks**: cuántos tiene cada uno, y qué track del candidato corresponde
+  2. Tracks: cuántos tiene cada uno, y qué track del candidato corresponde
      a cuál de la referencia (el que más cuadros comparte con IoU >= 0.5).
-  3. **Velocidades** (con `--speeds`): las que da el estimador del proyecto
+  3. Velocidades (con `--speeds`): las que da el estimador del proyecto
      sobre cada archivo —tracks válidos, media/mediana/rango— y la diferencia
      por vehículo entre tracks emparejados.
 

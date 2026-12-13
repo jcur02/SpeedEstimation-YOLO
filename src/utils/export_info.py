@@ -1,17 +1,14 @@
 """
-Forma de entrada de los modelos exportados (NCNN, ONNX, ...) y comprobación
-de que coincide con la que el pipeline realmente necesita.
+Forma de entrada de los modelos exportados (NCNN, ONNX) y comprobación de
+que coincide con la que el pipeline necesita.
 
-Un modelo exportado tiene una forma de entrada **fija** (`imgsz` al exportar),
-y Ultralytics la impone siempre: `BasePredictor.setup_source` sobrescribe
-`args.imgsz` con la de la metadata del export, así que un `imgsz` pasado a
-`predict()`/`track()` se ignora. Un `.pt`, en cambio, usa forma dinámica
-(letterbox con relleno mínimo hasta múltiplo del stride). Si el export se
-hizo con una forma distinta de la que el `.pt` usaría para esa misma
-entrada —p. ej. 640x640 para un cuadro de 1024x576, que el `.pt` procesa a
-384x640—, el modelo recibe una imagen con mucho relleno gris, y las
-detecciones cambian respecto al `.pt` sin que nada falle ni avise. Este
-módulo existe para que eso avise.
+Un export tiene forma de entrada fija, y Ultralytics la impone:
+`BasePredictor.setup_source` sobrescribe `args.imgsz` con la de la metadata,
+así que el `imgsz` pasado a `predict()`/`track()` se ignora. Un `.pt` usa
+forma dinámica (letterbox con relleno mínimo hasta múltiplo del stride). Si el
+export se hizo con otra forma, p. ej. 640x640 para un cuadro de 1024x576 que el
+`.pt` procesa a 384x640, el modelo recibe mucho relleno gris y las detecciones
+cambian sin ningún aviso. Este módulo emite ese aviso.
 """
 import math
 import os

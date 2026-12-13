@@ -5,12 +5,12 @@ La calibración real del sitio puede no existir todavía (ver el aviso en el
 docstring del módulo del paquete). Este banco no depende de ella en absoluto:
 construye su propia homografía a partir de parámetros explícitos de cámara
 (altura, inclinación, distancia focal) y genera trayectorias con velocidad
-**exactamente conocida**, para poder medir el error del estimador en vez de
+exactamente conocida, para poder medir el error del estimador en vez de
 suponerlo.
 
 Esa separación permite responder por separado dos preguntas que con datos
-reales quedan confundidas: cuánto error introduce el **estimador** en sí, y
-cuánto introducen la **calibración** y el **seguimiento**. Por diseño, las
+reales quedan confundidas: cuánto error introduce el estimador en sí, y
+cuánto introducen la calibración y el seguimiento. Por diseño, las
 trayectorias sintéticas tienen exactamente la misma forma que las reales (ver
 `simulate_track`), así que `SpeedEstimator.estimate()` las procesa con el
 mismo código, sin ninguna ruta especial para "modo prueba".
@@ -35,19 +35,15 @@ logger = logging.getLogger(__name__)
 
 _KMH_TO_MS = 1.0 / 3.6
 
-# Parámetros de cámara para las dos configuraciones representativas del
-# sitio real. No son ajustables por config a propósito: son fijos del banco,
-# elegidos para producir un gradiente de escala realista (una cámara de unos
-# 6 m de altura mirando la calzada con una inclinación moderada).
+# Parámetros de cámara del banco, fijos: una cámara a ~6 m de altura mirando la
+# calzada con inclinación moderada, que da un gradiente de escala realista.
 _CAMERA_HEIGHT_M = 6.0
 _CAMERA_TILT_DEG = 20.0
 _CAMERA_FOCAL_PX = 800.0
 _CAMERA_FRAME_SIZE = (1920, 1080)
 
-# Distancia a la cámara (metros) de cada tramo representativo. El vehículo
-# siempre viaja físicamente en +Y (dirección de la vía); cuál eje del mundo
-# es "profundidad" respecto a la cámara depende de la geometría (ver
-# `_start_position`), así que estos valores se mapean al eje que corresponda.
+# Distancia a la cámara (m) de cada tramo. El vehículo siempre viaja en +Y; qué
+# eje es la profundidad depende de la geometría (ver `_start_position`).
 _ZONES: Dict[str, float] = {"cercano": 15.0, "medio": 40.0, "lejano": 80.0}
 
 # Desplazamiento lateral fijo del vehículo (un carril típico), en el eje que
@@ -66,12 +62,12 @@ def _start_position(geometry_name: str, zone_depth_m: float) -> Tuple[float, flo
     Ubicación inicial `(este, norte)` para un tramo, según qué eje del mundo
     es la profundidad respecto a la cámara en esta geometría.
 
-    En **longitudinal** (la cámara mira a lo largo de +Y) la profundidad es
+    En longitudinal (la cámara mira a lo largo de +Y) la profundidad es
     Y: el vehículo arranca a `zone_depth_m` de distancia y se aleja viajando
     en +Y, así que su profundidad varía mucho durante el tramo (es
     precisamente el efecto que esa geometría debe exhibir). En
-    **transversal** (la cámara mira a lo largo de +X) la profundidad es X:
-    el vehículo mantiene `zone_depth_m` de profundidad **constante** todo el
+    transversal (la cámara mira a lo largo de +X) la profundidad es X:
+    el vehículo mantiene `zone_depth_m` de profundidad constante todo el
     tramo, porque viaja en +Y, que ahí es el eje lateral en la imagen.
     """
     if geometry_name == "longitudinal":
@@ -107,11 +103,11 @@ def make_synthetic_homography(
        cámara mira derecho hacia abajo (`cam_z = (0,0,-1)`, nadir).
     3. `yaw_deg` rota luego los tres ejes alrededor de `Z` (mundo), fijando
        hacia qué dirección horizontal apunta la cámara respecto a la vía:
-       `yaw_deg = 0` → **vista longitudinal** (la cámara mira a lo largo de
+       `yaw_deg = 0` → vista longitudinal (la cámara mira a lo largo de
        la vía: la dirección de circulación coincide con el eje de
        profundidad de la cámara, así que la escala es muy desigual —
        vehículos lejos ocupan muchos menos píxeles por metro que cerca).
-       `yaw_deg = 90` → **vista transversal** (la cámara mira perpendicular
+       `yaw_deg = 90` → vista transversal (la cámara mira perpendicular
        a la vía: la dirección de circulación queda de lado a lado en la
        imagen a profundidad aproximadamente constante, con escala pareja).
     4. Los tres ejes de cámara resultantes, expresados en el mundo, son las
@@ -265,7 +261,7 @@ def simulate_track(
 def _permissive_speed_config(config: Dict[str, Any]) -> Dict[str, Any]:
     """
     Copia `config` relajando los filtros de calidad de `speed.filters` a
-    propósito: este banco mide la respuesta del **estimador** al ruido puro
+    propósito: este banco mide la respuesta del estimador al ruido puro
     y a la geometría, no la interacción con el filtro de calidad (los
     filtros —zona calibrada, escala, saltos imposibles— se ejercitan con
     datos reales en `SpeedEstimator.estimate_all`, con los umbrales
@@ -306,7 +302,7 @@ def _plot_error_vs_noise(df: pd.DataFrame, out_path: str) -> None:
     """
     Error absoluto (km/h) contra ruido (px), una curva por estimador.
 
-    Agrega con la **mediana**, no el promedio: cerca del punto de fuga de la
+    Agrega con la mediana, no el promedio: cerca del punto de fuga de la
     geometría longitudinal a distancia lejana, la escala metros/píxel crece
     sin cota y unas pocas repeticiones con error enorme (legítimo, no un
     bug) dominarían un promedio y taparían la tendencia típica.
@@ -471,7 +467,7 @@ def _run_acceptance_checks(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
     Calcula los criterios de aceptación descritos en `run_suite`, a partir de
     sus resultados.
 
-    Usa la **mediana**, no el promedio, para agregar error/sesgo. Cerca del
+    Usa la mediana, no el promedio, para agregar error/sesgo. Cerca del
     punto de fuga de una cámara con inclinación baja (la geometría
     longitudinal a distancia lejana), la escala metros/píxel crece sin cota,
     así que el mismo ruido en píxeles puede traducirse ocasionalmente en un
@@ -490,13 +486,9 @@ def _run_acceptance_checks(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
         "detail": f"Ventana deslizante con ruido cero: error absoluto mediano = {mae_zero:.3f} km/h (umbral: < 1.0 km/h, por la cuantización a píxel entero).",
     }
 
-    # Excluye el tramo "lejano" de este chequeo puntual: ahí la escala es tan
-    # gruesa (hasta ~2 m/px en longitudinal) que 8px de ruido representan
-    # metros de salto, y NINGÚN estimador podría lucir sin sesgo — eso es
-    # justamente la degradación con la distancia que confirma
-    # `longitudinal_peor_que_transversal` y muestra `error_vs_distance.png`,
-    # una pregunta distinta de si el ajuste en sí introduce sesgo cuando la
-    # escala es razonable.
+    # Se excluye el tramo "lejano": con ~2 m/px en longitudinal, 8 px de ruido son
+    # metros y ningún estimador saldría sin sesgo. Esa degradación ya la muestran
+    # `longitudinal_peor_que_transversal` y `error_vs_distance.png`.
     measurable = df[df["zone"] != "lejano"]
     window_bias = measurable[(measurable["estimator"] == "window") & (measurable["noise_px"] > 0) & measurable["is_valid"]].groupby("noise_px")["error_kmh"].median()
     max_abs_bias = float(np.max(np.abs(window_bias))) if len(window_bias) else float("nan")

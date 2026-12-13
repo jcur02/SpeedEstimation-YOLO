@@ -106,7 +106,7 @@ class LocalENU:
     def validate_precision(lat_str: str, lon_str: str) -> Tuple[bool, str]:
         """
         Valida la precisión decimal de una coordenada tecleada o pegada por
-        el usuario, **antes** de convertirla a float.
+        el usuario, antes de convertirla a float.
 
         Truncar decimales es un error invisible: el número sigue pareciendo
         una coordenada válida, pero el punto calibrado queda desplazado
@@ -161,7 +161,7 @@ class LocalENU:
         Distancia sobre la superficie terrestre entre dos puntos lat/lon,
         por la fórmula de Haversine (radio esférico medio de la Tierra).
 
-        Se usa **solo para reportar distancias en la consola** (el chequeo
+        Se usa solo para reportar distancias en la consola (el chequeo
         de cordura de `scripts/calibrate.py`), nunca para la homografía: esa
         necesita coordenadas planas en dos dimensiones (`LocalENU.to_meters`),
         no distancias entre pares de puntos.

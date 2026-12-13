@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Prueba de la Parte 4 (inferencia sobre el recorte de la ROI): las cajas que
-devuelve el modelo en coordenadas del recorte deben salir en coordenadas del
-cuadro completo, y el desplazamiento tiene que aplicarse **antes** de
-cualquier otra lógica (filtro de ROI, punto de contacto del `Track`).
+Prueba de la inferencia sobre el recorte de la ROI: las cajas que devuelve
+el modelo en coordenadas del recorte deben salir en coordenadas del cuadro
+completo, y el desplazamiento tiene que aplicarse antes de cualquier otra
+lógica (filtro de ROI, punto de contacto del `Track`).
 
 Cubre:
-  1. La aritmética del documento: caja (10, 20, 50, 60) con offset (300, 380)
+  1. La aritmética del desplazamiento: caja (10, 20, 50, 60) con offset (300, 380)
      -> (310, 400, 350, 440).
   2. `ROIFilter.crop_inference_rect()`: márgenes, y recorte a los bordes del cuadro.
   3. `VehicleDetector.detect()` con un modelo falso: el modelo recibe solo el
@@ -122,7 +122,7 @@ def _roi(polygon_norm, frame_size, **margins):
 def main() -> None:
     t = _Case()
 
-    # --- 1. Aritmética del documento. ---
+    # --- 1. Aritmética del desplazamiento. ---
     out = shift_bbox([10, 20, 50, 60], (300, 380))
     t.check("shift_bbox (10,20,50,60) + (300,380)", out == [310, 400, 350, 440], f"obtenido={out}")
 

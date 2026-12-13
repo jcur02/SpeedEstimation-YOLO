@@ -3,10 +3,8 @@
 Calibración por homografía: obtiene la matriz que convierte píxeles de la
 cámara a metros del mundo real, y cuantifica qué tan confiable es.
 
-Esta fase **no calcula velocidades** — solo produce y verifica la
-transformación de píxeles a metros. Una calibración silenciosamente mala
-produce velocidades que parecen razonables pero están sistemáticamente
-equivocadas.
+No calcula velocidades: solo ajusta y verifica la transformación de píxeles
+a metros.
 
 Dos formas de obtener los puntos de correspondencia:
     A) Selector gráfico (Tkinter): clic sobre el frame de la cámara,

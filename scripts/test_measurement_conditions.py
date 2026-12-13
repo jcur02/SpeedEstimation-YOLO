@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Prueba de la Parte 1 (instrumentación embebida): `check_measurement_conditions`
+Prueba de la instrumentación embebida: `check_measurement_conditions`
 de `scripts/verify_benchmark_fix.py` debe marcar como inválida una fila con
 throttling térmico o con fuga a swap, pero nunca una corrida de escritorio
 donde todo viene en `None`.

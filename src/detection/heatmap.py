@@ -85,11 +85,8 @@ class TrafficHeatmap:
             stride = max(1, span // count)
             return list(range(start_frame, end_frame, stride))[:count]
 
-        # "uniform" (default y recomendado): reparte `samples` frames a lo
-        # largo de TODO el video. Es el modo correcto cuando la actividad
-        # puede estar en cualquier segundo (se esperó a que pasara un
-        # vehículo): una ventana contigua (inicio/medio/final) podría caer
-        # justo en un tramo vacío.
+        # "uniform" (default): reparte `samples` frames por todo el video; una ventana
+        # contigua podría caer en un tramo sin vehículos.
         stride = max(1, total_frames // samples)
         return list(range(0, total_frames, stride))[:samples]
 

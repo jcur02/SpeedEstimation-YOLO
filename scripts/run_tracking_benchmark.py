@@ -293,7 +293,7 @@ def find_comparable_baseline(
     candidates: List[Tuple[str, dict]], model_id: str, device: str, crop_inference: bool, frames_processed: int,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[dict], Optional[str]]:
     """
-    Busca el baseline de detección pura más reciente que sea **comparable**
+    Busca el baseline de detección pura más reciente que sea comparable
     con una corrida de seguimiento ya medida, para calcular el overhead.
 
     El overhead es una resta entre dos mediciones de tiempo; solo significa
@@ -305,7 +305,7 @@ def find_comparable_baseline(
         escenas distintas (con y sin vehículos), y los costos de
         postprocesado difieren.
     Un resumen sin la clave `crop_inference` (anterior a esa opción) cuenta
-    como sin recorte. Se llama **después** de medir, porque el número de
+    como sin recorte. Se llama después de medir, porque el número de
     cuadros medidos recién se conoce al terminar la corrida.
 
     Parámetros:
@@ -415,8 +415,7 @@ def run_one_combination(
         tuple[dict, VehicleTracker]: (fila de resultados para la tabla
         comparativa, el tracker ya finalizado — por si se necesita inspeccionar).
     """
-    # Instancia nueva de VehicleTracker (y por lo tanto de YOLO) para esta
-    # combinación exacta: ver la decisión de diseño C en VehicleTracker.
+    # Un VehicleTracker (y su YOLO) nuevo por combinación: el estado de ByteTrack no se comparte.
     tracker = VehicleTracker(
         model_cfg["id"], model_cfg["weights"], tracker_name, config, source_fps, roi_filter=roi_filter,
     )
@@ -437,9 +436,8 @@ def run_one_combination(
     inference_times: List[float] = []
     system_samples: List[Dict[str, float]] = []
 
-    # Condiciones de medición (Parte 1.1): capturadas antes del calentamiento y,
-    # más abajo, después del último cuadro medido. Fuera de una Raspberry Pi,
-    # todo esto queda en None (nunca en 0).
+    # Condiciones de medición, antes del calentamiento y después del último cuadro.
+    # Fuera de una Raspberry Pi quedan en None.
     temp_c_before = read_cpu_temp_c()
     throttled_before = read_throttled()
     swap_used_mb_before = read_swap_used_mb()
@@ -447,16 +445,10 @@ def run_one_combination(
     temp_sampler.start()
 
     try:
-        # Calentamiento con inferencia real (no solo cap.read()): el primer
-        # `model.track()` paga la inicialización del contexto CUDA, el
-        # autotuning de cuDNN y la transferencia de pesos a la GPU -- en este
-        # equipo, ese costo se midió en hasta ~8.8 segundos sobre un solo
-        # frame. Sin calentar con inferencia real, ese costo cae dentro del
-        # primer frame medido y arruina media, std y hasta el orden esperado
-        # entre modelos. `persist=True` acumula tracks entre llamadas, así
-        # que el estado se reinicia después (ver reset_state() más abajo) para
-        # que los vehículos "vistos" durante el calentamiento no ensucien el
-        # conteo de IDs únicos ni las trayectorias de la ventana medida.
+        # Calentamiento con inferencia real: el primer `model.track()` paga la
+        # inicialización de CUDA y la carga de pesos (hasta ~8.8 s medidos). El estado
+        # se reinicia después (reset_state) para que los tracks del calentamiento no
+        # cuenten en la ventana medida.
         print(f"  ⏳ Calentamiento ({warmup_frames} frames)...")
         warmed = 0
         for _ in range(warmup_frames):
@@ -479,10 +471,8 @@ def run_one_combination(
         system_metrics = SystemMetrics()
         system_metrics.start()
 
-        # frame_idx continúa desde `warmed`, no reinicia en 0: así `t_video`
-        # (frame_idx / source_fps, ver TimeBase) sigue anclado a la posición
-        # real del video incluso con calentamiento consumiendo los primeros
-        # frames del archivo.
+        # frame_idx continúa desde `warmed` para que t_video siga anclado a la
+        # posición real del video.
         with tqdm(total=frames_to_process, desc=f"{model_cfg['id']} + {tracker_name}", unit="frame") as progress:
             frame_idx = warmed
             frames_measured = 0

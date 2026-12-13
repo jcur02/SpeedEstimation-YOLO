@@ -157,20 +157,18 @@ def check_bounded_std(rows):
     return passed, ("desviación acotada en todas las filas" if passed else "; ".join(problems))
 
 
-# Un overhead de seguimiento ligeramente negativo es ruido de medición, no un baseline mal elegido: en
-# GPU el overhead real es del orden de 0.2-0.5 ms y la variación entre corridas de la propia línea base
-# es de ~1 ms, así que el signo solo no distingue "buen baseline con ruido" de "baseline equivocado".
-# Por debajo de este umbral ya no cabe el ruido: es el baseline.
+# Un overhead ligeramente negativo es ruido: en GPU el overhead real ronda 0.2-0.5 ms y la
+# línea base varía ~1 ms entre corridas. Por debajo de este umbral el problema es el baseline.
 _OVERHEAD_FLOOR_MS = -1.0
 
 
 def check_tracking_overhead_floor(rows):
     """
-    Comprobación (solo seguimiento, **bloqueante**): si `tracking_overhead_ms`
+    Comprobación (solo seguimiento, bloqueante): si `tracking_overhead_ms`
     no es None, no puede ser menor que -1.0 ms. Agregar un seguidor nunca
     puede ser más rápido que solo detectar; un overhead por debajo de lo que
     el ruido de medición explica (~1 ms) delata un baseline de detección
-    mal elegido (ver Defecto 2 de PROMPT_fix_tracking.md).
+    mal elegido.
 
     Retorna:
         tuple[bool, str]: (pasó, detalle).
@@ -190,7 +188,7 @@ def check_tracking_overhead_floor(rows):
 
 def check_tracking_overhead_positive(rows):
     """
-    Comprobación (solo seguimiento, **advertencia**): un overhead entre
+    Comprobación (solo seguimiento, advertencia): un overhead entre
     -1.0 y 0 ms no se puede descartar como ruido de medición, pero tampoco
     es el resultado esperable (el seguimiento cuesta algo): conviene
     revisar que el baseline sea realmente comparable. No bloquea.
@@ -211,7 +209,7 @@ def check_baseline_coherence(rows):
     """
     Comprobación (solo seguimiento, bloqueante): donde haya overhead
     calculado, el baseline de detección debe coincidir con la corrida de
-    seguimiento en **dispositivo**, **estado de recorte de ROI** y **número
+    seguimiento en dispositivo, estado de recorte de ROI y **número
     de cuadros medidos** — comparar tiempos medidos en condiciones distintas
     invalida el overhead. Los campos `detection_baseline_*` que falten
     (resúmenes anteriores a esta comprobación) no se evalúan.
@@ -249,7 +247,7 @@ def check_baseline_coherence(rows):
 
 def check_measurement_conditions(rows):
     """
-    Comprobación (Parte 1.2, aplica a detección y a seguimiento): una fila es
+    Comprobación (detección y seguimiento): una fila es
     inválida si su `measurement_conditions` indica throttling térmico
     (`throttled_before`/`after` distinto de `"0x0"`), fuga a swap
     (`swap_used_mb_after - swap_used_mb_before > 50`), o un pico de

@@ -1,18 +1,14 @@
 """
 Vista previa interactiva de detección vehicular sobre video.
 
-Este módulo es una herramienta de **inspección visual**, independiente del
-benchmark (`src/detection/benchmark.py`). Permite ver el video corriendo con
-las bounding boxes dibujadas en tiempo real (o exportarlo a un archivo), para
-validar cualitativamente que un modelo detecta bien: que no pierde vehículos
-entre frames, que las cajas no parpadean, que no confunde clases y que el
-umbral de confianza está bien elegido.
+Herramienta de inspección visual, independiente del benchmark. Muestra el
+video con las cajas dibujadas en tiempo real (o lo exporta a un archivo) para
+revisar a ojo que el modelo no pierde vehículos, que las cajas no parpadean y
+que el umbral de confianza es razonable.
 
-Importante: los FPS que se muestran aquí (`display_fps`) son solo
-informativos en pantalla. Incluyen el costo de dibujar las cajas, el HUD y
-renderizar la ventana (o codificar el video de salida), por lo que **no son
-comparables** con los FPS de inferencia pura que mide `YOLOBenchmark`. No se
-guardan en ningún archivo de resultados del benchmark.
+Los FPS que se muestran (`display_fps`) incluyen el dibujado, el HUD y la
+ventana, así que no son comparables con los FPS de inferencia de
+`YOLOBenchmark`.
 """
 import logging
 import os
@@ -32,10 +28,7 @@ from src.utils.roi import ROIFilter, load_roi
 
 logger = logging.getLogger(__name__)
 
-# Colores BGR por clase de vehículo. Se duplican intencionalmente los mismos
-# valores que usa `detector.py` (en vez de importarlos desde allí) para que
-# este módulo no dependa de un símbolo privado de `detector.py` y para
-# respetar la restricción de no tocar ese archivo.
+# Colores BGR por clase de vehículo (los mismos de detector.py).
 _CLASS_COLORS = {
     "car": (0, 255, 0),
     "truck": (255, 100, 0),
@@ -45,9 +38,8 @@ _CLASS_COLORS = {
 _DEFAULT_COLOR = (200, 200, 200)
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-# Códigos de flecha derecha devueltos por cv2.waitKeyEx según plataforma y
-# backend de GUI de OpenCV (Linux/GTK, Windows, macOS). La tecla 'n' es el
-# atajo confiable y multiplataforma; estos códigos son un plus best-effort.
+# Códigos de la flecha derecha que devuelve cv2.waitKeyEx según plataforma y
+# backend. La tecla 'n' es el atajo que funciona en todos lados.
 _RIGHT_ARROW_CODES = {83, 3, 2555904, 65363, 63235}
 
 
@@ -69,11 +61,8 @@ def _build_id_palette(n: int = 20) -> List[Tuple[int, int, int]]:
     return palette
 
 
-# Paleta fija de 20 colores por track_id. La decisión central del modo
-# seguimiento: si un vehículo conserva su color a lo largo de la escena, el
-# seguimiento es correcto; si cambia de color a media cuadra, se acaba de
-# observar un cambio de identidad a simple vista. Con colores por clase
-# (todos los carros verdes) ese fallo sería invisible.
+# Paleta de 20 colores por track_id: si un vehículo cambia de color a mitad de
+# la escena, se nota a simple vista que cambió de ID.
 _ID_PALETTE = _build_id_palette(20)
 
 
@@ -196,16 +185,12 @@ class DetectionVisualizer:
 
         self.plane = plane
         self.speed_estimator = SpeedEstimator(config, plane=plane) if plane is not None else None
-        # Estado de estelas del tracker principal (self.tracker). El modo de
-        # comparación de trackers (run_compare con tracker_b) usa diccionarios
-        # locales propios en vez de estos, para no mezclar los IDs de dos
-        # trackers independientes en la misma estructura.
+        # Estelas del tracker principal. run_compare con tracker_b usa diccionarios
+        # propios para no mezclar los IDs de dos trackers.
         self._trails: Dict[int, deque] = {}
         self._trail_last_seen: Dict[int, int] = {}
 
-        # Controlados por el script CLI antes de correr; no forman parte del
-        # prompt original pero son necesarios para soportar --start-sec y
-        # --max-frames sin alterar la firma pedida del constructor.
+        # Los fija el script CLI (--start-sec, --max-frames).
         self.start_frame = 0
         self.max_frames: Optional[int] = None
 
@@ -288,15 +273,10 @@ class DetectionVisualizer:
 
     def _count_by_class(self, detections: List[Dict[str, Any]]) -> Dict[str, int]:
         """
-        Cuenta detecciones por clase real de vehículo, para el desglose del HUD.
+        Cuenta detecciones por clase de vehículo, para el desglose del HUD.
 
-        Cuenta por `class_id` — nunca por `class_name`: con
-        `detection.unify_vehicle_classes` activo, `class_name` vale
-        "vehiculo" para todas las detecciones por igual, y agrupar por ese
-        campo dejaría este desglose siempre en cero. `class_id` preserva
-        siempre la clase real que entregó el modelo, así que el HUD sigue
-        mostrando el desglose real (ej. "car 2 · truck 1") sin importar el
-        flag.
+        Agrupa por `class_id` y no por `class_name`, que con
+        `unify_vehicle_classes` vale "vehiculo" para todas.
 
         Parámetros:
             detections (list[dict]): detecciones retornadas por `detect()`.

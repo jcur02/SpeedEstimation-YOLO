@@ -1,10 +1,8 @@
 """
 Trayectorias de vehículos y base de tiempo para la etapa de seguimiento.
 
-Sin identidad persistente no existe la velocidad: la velocidad es el
-desplazamiento del **mismo** vehículo entre dos instantes. Este módulo define
-la unidad que representa esa identidad (`Track`) y la clase que calcula esos
-instantes de forma correcta (`TimeBase`).
+Define `Track`, la trayectoria de un vehículo con ID persistente, y
+`TimeBase`, que calcula el tiempo de cada cuadro.
 """
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -14,24 +12,12 @@ import numpy as np
 
 class TimeBase:
     """
-    Calcula el tiempo asociado a un frame de video a partir de su índice y
-    los FPS del video — nunca del reloj de pared.
+    Calcula el tiempo de un cuadro como `t_video = frame_idx / source_fps`.
 
-    Este es el punto más peligroso de toda la etapa de velocidad. El tiempo
-    de un frame debe calcularse siempre como `t_video = frame_idx / source_fps`,
-    **nunca** con `time.time()`, `time.perf_counter()` ni ningún reloj del
-    sistema.
-
-    Razón: en la Raspberry Pi 4 el procesamiento correrá más lento que tiempo
-    real — por ejemplo, 8 FPS procesando un video grabado a 30 FPS. Si el
-    tiempo se midiera con el reloj de pared, todas las velocidades saldrían
-    subestimadas por un factor cercano a 4 (30/8). Es un error **silencioso**:
-    los números resultantes parecen plausibles (una velocidad "razonable"),
-    simplemente están mal, y nada en la salida delata el error. Por eso esta
-    clase existe como punto único y explícito de cálculo del tiempo, en vez
-    de dejarlo como una división suelta en medio de otro código donde sería
-    fácil, más adelante, reemplazarla por algo que "parece" equivalente pero
-    no lo es.
+    No se usa ningún reloj del sistema: en la Raspberry Pi el procesamiento
+    va más lento que tiempo real (por ejemplo 8 FPS sobre un video de 30), y
+    con el reloj de pared todas las velocidades saldrían subestimadas por un
+    factor cercano a 4. Este es el único lugar donde se calcula el tiempo.
     """
 
     def __init__(self, source_fps: float) -> None:
@@ -306,7 +292,7 @@ def smooth_ground_points(points: List[List[float]], window: int) -> List[List[fl
     velocidad más adelante. Suavizar acá evita ese ruido antes de que llegue
     a la etapa de velocidad.
 
-    El primer y el último punto se preservan **sin alterar**: la ventana se
+    El primer y el último punto se preservan sin alterar: la ventana se
     trunca cerca de los extremos en vez de promediar con puntos que no
     existen (o de descartar los extremos, que son justo los que delimitan
     `first_seen_t`/`last_seen_t`).
